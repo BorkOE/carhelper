@@ -1,0 +1,935 @@
+# Carhelper — implementation plan
+
+**Status: planning only. No application code exists yet.**
+This file is the project's memory: decisions, research findings, phases and progress. `design.md` is the
+human's intent document and outranks this plan wherever they disagree — if they conflict, fix this file.
+
+- Owner: Oskar (single developer, single car, two intended users)
+- Target host: Raspberry Pi 4 (8 GB) at `192.168.1.14`, Docker + nginx-proxy-manager (NPM), wildcard cert
+  `*.broknet.duckdns.org`
+- Planned public name: `bil.broknet.duckdns.org`
+- Working name of the product (UI title): **Vart fan är bilen?!**
+
+---
+
+## 1. How to use this document
+
+1. Read §3 (decisions), §5 (domain + invariants) and §6 (research: the geodata facts). Those three sections
+   are enough to start any phase without re-reading the rest.
+2. Pick the lowest-numbered phase in §12 whose status is not `done`. Implement it end to end.
+3. Satisfy **every** acceptance bullet in that phase by running it. A criterion that proved wrong gets
+   rewritten here and logged in §15 — never quietly skipped.
+4. Flip the status in §12, tick that phase's task boxes, add a row to §16 (changelog) and §15 if you deviated.
+   Commit as `phase-N: <summary>`.
+5. Update this document *before* the code when a decision changes (§3 gets a new `D#`, the old one is marked
+   superseded, and every section that repeated the old decision is swept — see the propagation list in §17).
+
+### Hard rules (never trade these away)
+
+- **The UI is Swedish.** Code, comments, commits, this document: English. Strings shown to users: Swedish.
+- **Never commit secrets.** `.env`, VAPID private key, SMTP credentials live only in the Pi's env file.
+- **No continuous location tracking.** The app stores discrete parking events logged by a user, nothing else.
+- **No deadline without a reason.** Every displayed "senast" cites either a miljöparkering rule (`gid`) or the
+  permit's 7-day rule. If the reason is unknown, the UI says unknown (§9.4).
+- **Notifications are claimed in the database before sending** (`UPDATE … WHERE sent_at IS NULL` + rowcount),
+  so a restart or a second worker can never double-send (§9.6).
+- **All times in the DB are UTC**; all rule matching and display happen in `Europe/Stockholm`.
+- **No CDN at runtime**: Leaflet and icons are served from our own origin (phones on bad networks, and the Pi
+  should not depend on a third party to render the map UI).
+- **The car's live location is the most sensitive datum in this system.** No share links, no public page, no
+  "guest view". Credentials and rate limits are the only thing between the internet and the car's address.
+
+---
+
+## 2. What this is
+
+A single-car "where's my car, and when does it have to move?" app for two people in Malmö:
+
+- log where the car is parked (phone GPS, ~10 m accuracy, averaged over several samples);
+- see where it is on a map, who parked it there and when;
+- see the **latest legal time** to leave it there, computed from Malmö's own open geodata for
+  *miljöparkering* (monthly street-cleaning bans with per-street dates and time windows) and from the
+  boendeparkering permit's 7-day maximum stay;
+- get a chill warning (evening before) and a critical warning (4 h before), by web push and email.
+
+The rules engine is the interesting part; the map is a Leaflet page. The app must be cheap enough to idle on a
+Pi that already runs ~25 containers.
+
+---
+
+## 3. Decisions log
+
+Confirmed = `D#`, assumed = `A#` (assumed decisions are safe defaults; veto in one line and the sweep in §17
+applies). Cite these IDs in code comments, tests and later edits.
+
+| ID | Decision | Rationale |
+|----|----------|-----------|
+| D1 | Stack: Python 3.12 + FastAPI + uvicorn + Jinja2 + **SQLite** (stdlib), Leaflet 1.9 (vendored) + vanilla JS, no build step | Smallest thing that supports typed JSON, server-rendered pages and a background loop. Idles at ~60–80 MB; the Pi has 4.8 GB available. No Node toolchain to maintain on a Pi. |
+| D2 | Spatial logic is **hand-rolled**: equirectangular projection + point-to-polyline distance in pure Python, with SQLite **R\*Tree** bboxes as the prefilter. No Shapely, no PostGIS, no GDAL | 2 279 + 3 403 line features. GDAL/Shapely would add 100+ MB and a build step for zero benefit at this size. |
+| D3 | Rule source: Malmö open data, dataset **Miljöparkering** (GeoJSON, 2 279 features) + **Parkeringsavgifter** (GeoJSON, 3 403 features, carries `boendeomradekod`) | This is the answer to the design doc's open research question — see §6. Verified attribute-by-attribute, not assumed. |
+| D4 | The permit is an attribute of the **car**, not the user (`cars.permit_area = 'GK-Z'`) | Boendeparkering is granted to the vehicle's registered owner. Any user logging a parking for that car gets the same 7-day rule. |
+| D5 | A parking record's rule set is a **snapshot** (`parking_rules` rows) taken at logging time, plus a recomputable deadline | The geodata refreshes; users must still be able to see what the app believed when they parked, and the deadline must move if a new ban appears. |
+| D6 | Logging flow asks the user to **tap the curb they are on** (one tap, nearest pre-selected) because GPS cannot resolve street sides | Measured: 45 % of sampled street points have a *different* monthly ban within 12 m (§9.3). Nearest-only would be wrong nearly half the time; union-only would cry wolf. |
+| D7 | Notifications v1: **Web Push (VAPID) + email**. WhatsApp is a phase-8 adapter behind the same interface | Push is free, private and works on iOS 16.4+ once the PWA is installed. Email is the reliability fallback. WhatsApp's official API needs a Meta business account, a phone number and pre-approved templates (§6.4). |
+| D8 | The notification worker is an **in-process asyncio loop** with DB-backed idempotency, not a systemd timer or a second container | One artifact to deploy; catch-up after the Pi's weekly Sunday reboot is a property of the data model, not of the scheduler. Deadline recompute on boot covers downtime. |
+| D9 | Auth: username + password, `hashlib.scrypt` (stdlib), server-side sessions (hashed token in HttpOnly/Secure/SameSite=Lax cookie), no signup route at all, admin creates users with a one-time password | Design says no signup. scrypt avoids an argon2 dependency and is memory-hard enough for two accounts. |
+| D10 | Data refresh: daily (worker-triggered), atomic transaction, last-good dataset retained; dataset age shown in the admin dashboard and in the parking card ("regler uppdaterade för 3 dagar sedan") | The source updates continuously; a silent stale dataset is exactly how the app becomes confidently wrong. |
+| D11 | Deployment: new service `carhelper` in `/opt/docker-compose.yaml` on the Pi, proxy host `bil.broknet.duckdns.org` → `carhelper:8000` behind the existing wildcard cert | Matches the homelab pattern already used by `constellations`; HTTPS is mandatory for geolocation and Web Push. |
+| D12 | Miljöparkering day-of-month semantics: a ban `day=13, 08:00–12:00` means parking is illegal from 08:00 to 12:00 on the 13th of **every** month, and the deadline is the ban **start** | Read off the dataset (`copy_value`: "Parkering förbjuden klockan 08.00 - 12.00 den 13:e i månaden") and Malmö's page ("gäller under några timmar en gång i månaden… även helger och röda dagar"). |
+| D13 | The permit's max stay is **7 × 24 h from the logged parking**; the 24-hour general rule and every "judgement call" rule (crosswalk distance, etc.) are out of scope | Malmö: "Även om du betalat för en längre period måste du alltid flytta ditt fordon var sjunde dag." Conservative reading of "var sjunde dag" = the deadline is exactly `parked_at + 7 days`. |
+| A1 | Assumed: the car's permit area is `GK-Z` (the design doc writes "GKZ"; the dataset spells it `Boende GK-Z`) | `GK-Z` exists in the parking-fee data: 183 sections in a ~1.3 × 0.8 km area around 12.966–12.983 E, 55.597–55.604 N. **Confirm** — §14 Q1. |
+| A2 | Assumed: both users get a normal account; "guest" means a third account created by the admin, not an anonymous view | No-signup rule + privacy rule (hard rules). |
+| A3 | Assumed: the app does **not** track the 7/30-day payment period (the user pays in Malmö's own app); it only tracks the legal 7-day stay | Payment integration does not exist publicly; tracking it manually is a phase-8 candidate. **Confirm** — §14 Q2. |
+| A4 | Assumed: one car row in v1, schema ready for more (`parkings.car_id`, `ux_one_open_parking` per car) | Design says one car, "could theoretically be used by more". |
+| A5 | Assumed: a short hop to another bay starts a new 7-day clock | Practically the permit is per parking event; the alternative (cumulative stay in the area) has no data source to enforce it. |
+| A6 | Assumed: `datumparkering` (even/odd dates) is not a thing in Malmö that we must model; the design's "date-parking" means miljöparkering | Zero occurrences of "jämn/udda/datum" in 2 279 miljöparkering records; Malmö's parking pages describe miljöparkering as the date rule. **Confirm** — §14 Q4. |
+
+---
+
+## 4. Non-goals (do not build, do not design around them)
+
+- Paying for parking, or validating that a payment exists.
+- Tracking *while driving*: no background location, no trip log, no route history.
+- General Swedish parking law (24 h rule, stopping/standing, distance to crossings, loading zones, disabled
+  bays, motorcycle rules). The design doc says explicitly this is the driver's job.
+- Multi-municipality support. The engine is Malmö-shaped (day-of-month bans + GK-areas); a second city is a
+  new dataset adapter, not a config flag. Don't abstract for it now.
+- Native apps. PWA only.
+- Offline-first / self-hosted map tiles. The map needs the network; the *deadline* must still render without
+  tiles.
+- Public sharing, guest links, "show my car to a friend who has no account".
+- Anything that costs money per message in v1 (no paid WhatsApp BSP, no SMS gateway).
+
+---
+
+## 5. Domain
+
+### 5.1 Glossary
+
+| Term | Meaning here |
+|------|--------------|
+| **Miljöparkering** | Malmö's recurring parking ban for street cleaning: a street section is closed for a few hours **once a month**, on a fixed day-of-month, in one of three windows (08–12, 12–16, 18–22). Applies on weekends and holidays too. This is the fine-generating rule the app exists to track. |
+| **Boendeparkering** | Resident parking permit: reduced hourly rate inside your area code, but the car **must be moved every 7th day**, and only in marked bays that show your area code. |
+| **Boendeområdeskod** | Permit area code, e.g. `GK-Z`, `GK-A`, `Boende-13`. Printed on the supplementary sign; carried by the parking-fee dataset as `boendeomradekod` (dirty text, §6.2). |
+| **Zonkod** | 3-digit payment zone in Malmö's parking app (425/421/430/432…). Not used by this app. |
+| **Parking event** | One logged "the car is here" record, with author, time, position and rule snapshot. Opening a new event closes the previous one. |
+| **Deadline** | The instant after which the car may be fined where it stands. `min(parked_at + 7 d, next ban start at this spot)`. |
+| **Chill / critical warning** | The two notifications: evening before the deadline (18:00) and 4 h before (but not before 07:00). |
+| **Confirmed rule set** | The miljöparkering sections the user tapped as "this curb", plus any section within 4 m of it. |
+| **Conservative rule set** | Fallback when the user taps "vet inte": every section within 12 m, earliest ban wins. |
+
+### 5.2 Invariants
+
+Numbered so tests and code can cite them.
+
+1. A car has **at most one open parking** (`ended_at IS NULL`); enforced by `ux_one_open_parking`.
+2. `deadline_at`, `deadline_state`, `deadline_reason` and `deadline_confidence` are written together, always.
+   A row with a deadline and no reason is a bug.
+3. `deadline_at >= parked_at` except when `deadline_state = 'ILLEGAL_NOW'`, where `deadline_at = parked_at`.
+4. Logging a parking while a ban window is active yields `ILLEGAL_NOW` — never a future deadline.
+5. Deadline recomputation is a pure function of `(parked_at, rule set, permit_max_days)`; no wall-clock reads
+   except "what is now".
+6. Every rule the UI shows traces to a `parking_rules` row; every `parking_rules.miljo` row traces to a
+   `miljo_rules.gid` that exists in the currently loaded dataset.
+7. Ingest is atomic: a reader sees either the previous or the new dataset, never a mix, and never a zero-row
+   dataset (`feature_count` floor check before commit).
+8. Notifications are sent at most once per `(parking_id, kind)` and are cancelled when the parking ends.
+9. A notification is never sent with a `due_at` earlier than the parking itself (suppressed, not backfilled).
+10. Users are created only by an admin or the bootstrap CLI; there is no signup handler, and `/signup` is 404.
+11. Passwords are never logged or returned; session cookies are `HttpOnly; Secure; SameSite=Lax`; only a
+    SHA-256 of the session token is stored.
+12. All user-visible timestamps are rendered in `Europe/Stockholm`; DST transitions never shift a deadline by
+    an hour (see case J/K in §9.2).
+13. The interface works at 360 px width, with ≥ 44 px touch targets, and the deadline is readable without
+    scrolling on a 390 × 844 viewport.
+14. The app never stores a position unless a user explicitly logged it (hard rule, tested by "no location
+    writes outside POST /api/parkings").
+
+---
+
+## 6. Research findings (the evidence base)
+
+Everything here was measured against the live sources on **2026-12-12**. Re-run the probe commands before
+trusting a number after a long gap.
+
+### 6.1 The rules exist as open geodata — research question answered
+
+Malmö publishes exactly what this app needs, under CC0 (organization: Fastighets- och gatukontoret):
+
+| Dataset | Portal page | Download | Size | Features | Timestamp in data |
+|---|---|---|---|---|---|
+| Miljöparkering | `https://opendata.malmo.se/@malmo/miljoparkering` | `https://opendata-api.malmo.se/dataset/c3f1cdfd-fd67-4b3f-ba96-d97c00339b6a/resource/73490f00-0d71-4b17-903c-f77ab7664a53/download/miljoparkeringar.geojson` | 1 177 576 B | **2 279** | `20261209` |
+| Parkeringsavgifter | `https://opendata.malmo.se/@malmo/parkeringsavgifter` | `https://opendata-api.malmo.se/dataset/c06939a6-65b4-4078-9cb5-b49aa48b9140/resource/1a6bd68b-30ca-40a5-9d62-01e2a566982e/download/parkeringsavgifter.geojson` | 1 611 543 B | **3 403** | `20261209` |
+
+SHA-256 of the files downloaded 2026-12-12 (a refresh that differs is fine — the checksum is a *change*
+detector, not a pin):
+`d069f4786e0963de6b1e5aa78a585241ca750b2888fbac6fcacaad404b54dcbb  miljoparkeringar.geojson`
+`65dc7d21fa1e3ba5c6a6fce95359b85774538819799291f9e92812452d50c267  parkavg.geojson`
+
+Both are also on the portal as CSV and GPKG; **use GeoJSON** (no GDAL at runtime).
+
+**Miljöparkering schema** (all 2 279 rows, no null geometries):
+
+| Attribute | Observed values | Use |
+|---|---|---|
+| `gid` | unique int | rule id, cited by every deadline |
+| `day` | `'1'`…`'30'` (no 31; 29 → 13 rows, 30 → 85 rows) | day of month of the ban |
+| `tid` | only `0800 - 1200` (1 112), `1200 - 1600` (569), `1800 - 2200` (598) | ban window; `start_hour = 8, 12, 18` |
+| `copy_value` | "Parkering förbjuden klockan 08.00 - 12.00 den 13:e i månaden." | human text for the UI/popup |
+| `value` | `Parkering, service, avgift` (1 513), `Parkering, avgift` (588), `Förbud mot att parkera fordon` (113), `Parkering, tidsbegränsad` (37), `Parkering, service` (26), `Parkering, motorcykel` (2) | **not** a ban/no-ban flag — the whole dataset is miljöparkering. Do not filter on it. |
+| `ikraftadanadedatum`, `timestamp` | `20161205`, `20261209` | provenance only |
+| `geometry` | `LineString` always, WGS84, per street **side** | see §6.3 |
+
+**Parkeringsavgifter schema**: `gid`, `taxa` (7 distinct strings like `Taxa E 10 kr/tim 8–20 …`),
+`boendeomradekod`, `antal_platser` (nullable), `typ_av_parkering` (`Längsgående 6`, `Vinkelrät parkering 2,5`, …),
+`timestamp`, `geometry` = `LineString`.
+
+Consequence: the **permit zone membership is derivable** — a point is "in GK-Z" if the nearest parking-fee
+section is a `GK-Z` section. No zone polygons needed (there is no polygon dataset on the portal; don't hunt).
+
+### 6.2 Data quirks the ingest must normalise (verified counts)
+
+- `boendeomradekod` is free text with **52 distinct raw spellings** for 40 real codes:
+  `Boende GK-Z`, `boende GK-W`, `Boende GK- Z`, `Boende GK-`, `Boende GK-02`, `taxa E Boende GK-Å`,
+  `Boende GK-Z & Boende-03`, `Boende 12`, `Boende-12`, `boende-13`, `Ingen` …
+  Normaliser with two regexes — `GK[- ]?\s?([A-ZÅÄÖ])\b` → `GK-<letter>` and `Boende[- ]?\s?(\d{2})\b` →
+  `Boende-<nn>` — producing a **set** per section (combos like `GK-Z & Boende-03` are real).
+  **4 rows stay unparsed**: `Boende GK-` ×2, `Boende GK-02` ×1, `boende-13` ×1 (the last is only a
+  case-sensitivity artefact). Log unparsed rows in a data-quality report; never fail the load over them.
+  After normalisation `GK-Z` has **183** sections.
+- `Ingen` (1 154 rows) means "no permit area", not a code.
+- Miljöparkering days 1–30 only: months with 31 days have **no** ban on the 31st. A rule with `day=30` simply
+  does not occur in February (case I in §9.2).
+- **Zero** rows contain two bans in one `copy_value` (checked with a regex for a second "klockan … den …"), so
+  the `day`/`tid` columns are authoritative. Keep the check as a load-time assertion anyway (cheap insurance
+  against a schema change).
+- The dataset is regenerated from local traffic regulations; `timestamp` moved between our two downloads of
+  the same day's portal listing, so treat refresh as routine.
+
+### 6.3 The hard truth about 10 m accuracy (measured)
+
+For 300 randomly sampled miljöparkering segments, the distance to the nearest segment with a **different**
+(day, time-window) pair: median **12.0 m**, p25 8.2 m, p75 17.2 m; **45 %** of sampled points have a
+conflicting ban within **12 m**. Opposite kerbs sit ~9 m apart (median distance to the nearest other
+miljöparkering segment, p10 3.5 m — a mix of parallel-kerb pairs and collinear continuations of the same kerb).
+
+A real example from the GK-Z area (used as a test fixture, §9.3):
+
+```
+point 55.602857, 12.977609
+  miljö gid 3930620  d=0.0 m  day 6  1200–1600  -> next ban 2027-01-06 12:00
+  miljö gid 3930921  d=7.4 m  day 15 0800–1200  -> next ban 2026-12-15 08:00   <-- the other side
+  park  gid 1060     d=0.0 m  areas=['GK-Z']
+```
+
+Nearest-line-only would say 6 January (7-day rule wins); the correct answer depends on which kerb the phone
+was on. **Therefore D6**: one tap on the curb, nearest pre-selected, "vet inte" → conservative union. The
+deadline card always shows distances and the option to correct the choice.
+
+### 6.4 Notifications research (design doc's second open question)
+
+| Option | Verdict |
+|---|---|
+| **Web Push (VAPID)** | Best fit: free, no third party, works on Android Chrome and on iOS **16.4+** *only after the PWA is added to the home screen*; needs HTTPS (we have it) and a user gesture to request permission. Primary channel. |
+| **Email (SMTP)** | Needed as the "works even if push is silent" channel. With one user on Gmail, an app password is enough; keep host/port/user/pass in env so any SMTP works. |
+| **WhatsApp — Meta Cloud API (official)** | Requires a Meta Business account, a dedicated business phone number (a virtual number works, e.g. Twilio ~$1/mo), pre-approved message **templates** for anything outside a 24-hour window, and per-message fees for utility templates (there is a free monthly allowance of service messages per business number, but reminders are templates). Doable, heavy setup, and the recipient must opt in by messaging the business number. Phase 8, only if the two users actually want it. |
+| **WhatsApp — CallMeBot (unofficial)** | Free for personal use, one API key per WhatsApp account, each recipient must add the bot's number (+34 694 25 79 52) and request their own key. Sends only to the key's owner — fine for 2 users. No SLA, can disappear, 1 000-char bodies. Acceptable as an *optional* per-user channel, never the only one. |
+| **Telegram bot** | Trivial to build, free, reliable. If the users want "phone notifications that definitely work", this is the cheapest extra channel. |
+| **SMS** | Rejected in v1: costs money and adds a provider. |
+
+Decision D7 stands: push + email in v1; `notify/whatsapp.py` exists as an interface stub in phase 8.
+
+### 6.5 Deployment ground truth (Pi, checked 2026-12-12)
+
+- `admin@192.168.1.14`, aarch64, Debian bookworm, Python 3.11.2 on the host, Docker 29.10.1,
+  7.8 GB RAM with **4.8 GB available**, 223 GB free on `/`.
+- Existing pattern to copy: the `constellations` service (built from `/home/admin/my_apps/…`, `.venv` inside
+  the image, `healthcheck` on `/healthz`, `8095:8000`, one `data` volume, `env_file`). NPM proxies to
+  `constellations:8000` **by service name** — proxying to a published host port on the Pi fails.
+- NPM proxy hosts today: `nc`, `ha`, `jf`, `abs`, `cb`, `vault`, `const`, `im` — all under
+  `*.broknet.duckdns.org`, wildcard cert id 2 (never request a new cert). `bil.` is free.
+- The Pi reboots itself every Sunday ~05:30 (`system-update.timer`): the container is `unless-stopped`, and the
+  worker must catch up on boot (D8, invariant 9).
+
+---
+
+## 7. Product spec
+
+### 7.1 Screens
+
+| Route | Auth | Purpose |
+|---|---|---|
+| `GET /login` | – | The design doc's login screen, exact copy (§7.2) |
+| `GET /` | user | Redirect to `/app` (or `/login`) |
+| `GET /app` | user | Map + car state + deadline card + "Parkera här" + move/end actions |
+| `GET /app/parkera` | user | Logging flow: GPS capture → confirm curb → save (can be a full-screen sheet, not a route) |
+| `GET /historik` | user | Parking history: who, when, where, how long, deadline, ended how |
+| `GET /installningar` | user | Notification channels, push enable/test, password change |
+| `GET /feedback` | user | Free-text feedback to the developer |
+| `GET /admin` | admin | Dashboard: dataset age/counts, DB size, uptime, open parking, recent events |
+| `GET /admin/anvandare` | admin | Create user (one-time password), disable, reset password, toggle admin |
+| `GET /admin/bilar` | admin | Car name/plate/permit area/permit days |
+| `GET /admin/feedback` | admin | Feedback inbox, mark resolved |
+| `GET /admin/data` | admin | Last ingest result, manual "Uppdatera nu", data-quality warnings |
+| `GET /healthz` | – | `{"ok":true,"version":"…","dataset_age_hours":…}` |
+
+### 7.2 Login screen (exact copy from the design doc)
+
+- Title: `Vart fan är bilen?!`
+- Subtitle: `En app för att hitta biljäveln och undvika parkeringsböter`
+- Footer warning: `Obs, använd på egen risk. Vi kan inte garantera att tjänsten alltid fungerar som förväntat`
+- Fields: `Användarnamn`, `Lösenord`. Button: `Logga in`. Error text is deliberately vague
+  (`Fel användarnamn eller lösenord`) so the form cannot be used to enumerate users.
+- No signup link, no "forgot password" self-service (admin resets), no social login.
+
+### 7.3 `/app` — the one screen that matters
+
+Layout (mobile first, 390 × 844):
+
+1. **Status card** (top, always visible):
+   - `Bilen står på …` + the address label (reverse geocode) or `55.60286, 12.97761` if no label;
+   - `Senast flyttad: i går 18:12 av Oskar`;
+   - the hero line: `Flytta senast: sön 13 dec 08:00` with a countdown (`om 15 tim`) — or, when
+     `ILLEGAL_NOW`: red `P-FÖRBUD GÄLLER NU (till 12:00)`; or `Ingen känd gräns här`.
+   - reason chip: `Miljöparkering 13:e, 08–12 · 0 m` / `Boendeparkering 7 dagar` / `Osäker – 2 regler inom 12 m`.
+   - staleness line when `now - parked_at > 3 days`: `Positionen loggades för 4 dagar sedan`.
+2. **Map** (fills the remaining height, Leaflet): car pin, the confirmed/candidate miljöparkering lines
+   highlighted, boring lines dimmed, viewport-bbox query so a phone never downloads all 2 279 lines.
+   Tapping a line shows its rule text and next ban date. "Öppna i kartapp" link
+   (`https://www.google.com/maps/dir/?api=1&destination=lat,lon` on Android,
+   `https://maps.apple.com/?daddr=lat,lon` on iOS).
+3. **Primary action**: `Parkera bilen här` (sticky bottom button). Secondary: `Bilen har flyttats` (ends the
+   current parking without logging a new one → state "position okänd").
+
+### 7.4 Logging flow (interaction spec)
+
+1. Tap `Parkera bilen här` → sheet opens with `Hämtar position…` and a live accuracy readout.
+2. JS: `navigator.geolocation.watchPosition({enableHighAccuracy:true, timeout:15000, maximumAge:0})` for
+   **8 s** or until 6 samples; discard samples with `accuracy > 40 m`; require ≥ 3 valid samples. Position =
+   accuracy-weighted mean (`w = 1/accuracy²`). Report `accuracy_m = 1/sqrt(sum(w))` and the sample spread.
+   If spread > 30 m or accuracy > 25 m → `GPS:en är ostadig, flytta nålen om den hamnar fel`.
+3. `GET /api/rules/nearby?lat&lon` returns candidate miljöparkering lines (≤ 20 m) and parking sections
+   (≤ 15 m) with distances. The sheet shows `Vilken sida av gatan står bilen på?` with the nearest line
+   pre-selected and the alternatives listed (`Andra sidan · 7 m`), plus `Vet inte`.
+4. Save → `POST /api/parkings` → 201 with the computed deadline; the UI returns to `/app` with a confirmation
+   toast (`Parkering loggad. Flytta senast 13 dec 08:00`). If `ILLEGAL_NOW`, the sheet must not close silently
+   — red toast `Du står i förbudstid nu (till 12:00)`.
+5. Manual override: dragging the pin sets `source='manual'` and `accuracy_m=NULL`; the sheet then says
+   `Plats satt manuellt`.
+
+### 7.5 Notifications (Swedish copy, templates)
+
+- `chill` — `Bilen står kvar på {plats}. Flytta senast i morgon {08:00} ({orsak}).`
+- `critical` — `Snart dags: flytta bilen inom 4 timmar (senast {08:00}).`
+- Both link to `/app`. Push payload carries `{title, body, url, tag: "parking-<id>-<kind>"}` so a second
+  notification replaces the first instead of stacking.
+
+### 7.6 Feedback
+
+Textarea + optional "vad gäller det?" select (`Idé`, `Fel`, `Annat`). Stored in `feedback` with page, UA, app
+version; the admin dashboard shows an unread count. Optional: the admin also gets a push (`Ny feedback`) —
+config flag, off by default to avoid noise.
+
+---
+
+## 8. Storage
+
+One SQLite file (`data/carhelper.db`), WAL, `foreign_keys=ON`, `busy_timeout=5000`. Full schema created in
+phase 1; later phases add *code*, not tables (§12 rule).
+
+```sql
+CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+CREATE TABLE users (
+  id INTEGER PRIMARY KEY,
+  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  display_name TEXT NOT NULL,
+  password_hash TEXT NOT NULL,                  -- "scrypt$32768$8$1$<salt_b64>$<hash_b64>"
+  is_admin INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0,1)),
+  must_change_password INTEGER NOT NULL DEFAULT 0,
+  email TEXT,
+  whatsapp_phone TEXT,
+  created_at TEXT NOT NULL, created_by INTEGER REFERENCES users(id),
+  disabled_at TEXT
+);
+
+CREATE TABLE sessions (
+  id INTEGER PRIMARY KEY,
+  token_hash TEXT NOT NULL UNIQUE,              -- sha256 hex of the cookie value
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL, expires_at TEXT NOT NULL, last_seen_at TEXT NOT NULL,
+  user_agent TEXT, ip TEXT
+);
+
+CREATE TABLE login_attempts (id INTEGER PRIMARY KEY, username TEXT, ip TEXT,
+  at TEXT NOT NULL, ok INTEGER NOT NULL);
+
+CREATE TABLE cars (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL, plate TEXT,
+  permit_area TEXT,                             -- 'GK-Z' | NULL
+  permit_max_days INTEGER NOT NULL DEFAULT 7,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE parkings (
+  id INTEGER PRIMARY KEY,
+  car_id INTEGER NOT NULL REFERENCES cars(id),
+  lat REAL NOT NULL, lon REAL NOT NULL, accuracy_m REAL,
+  source TEXT NOT NULL CHECK (source IN ('gps','manual')),
+  parked_at TEXT NOT NULL,                      -- UTC
+  logged_by INTEGER NOT NULL REFERENCES users(id),
+  note TEXT, address_label TEXT,
+  section_gid INTEGER,                          -- confirmed parking section
+  in_permit_area INTEGER NOT NULL DEFAULT 0,
+  deadline_at TEXT,                             -- UTC, NULL only when NO_KNOWN_LIMIT
+  deadline_state TEXT NOT NULL CHECK (deadline_state IN ('OK','ILLEGAL_NOW','NO_KNOWN_LIMIT')),
+  deadline_reason TEXT NOT NULL,
+  deadline_confidence TEXT NOT NULL CHECK (deadline_confidence IN ('confirmed','conservative')),
+  deadline_computed_at TEXT NOT NULL,
+  ended_at TEXT, ended_by INTEGER REFERENCES users(id), ended_reason TEXT
+);
+CREATE UNIQUE INDEX ux_one_open_parking ON parkings(car_id) WHERE ended_at IS NULL;
+CREATE INDEX ix_parkings_parked_at ON parkings(parked_at DESC);
+
+CREATE TABLE parking_rules (                    -- snapshot, one row per applied rule
+  id INTEGER PRIMARY KEY,
+  parking_id INTEGER NOT NULL REFERENCES parkings(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('miljo','permit')),
+  rule_gid INTEGER, distance_m REAL,
+  detail TEXT NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (parking_id, kind, rule_gid)
+);
+
+CREATE TABLE notifications (
+  id INTEGER PRIMARY KEY,
+  parking_id INTEGER NOT NULL REFERENCES parkings(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('chill','critical')),
+  due_at TEXT NOT NULL,
+  deadline_at TEXT NOT NULL,
+  sent_at TEXT, cancelled_at TEXT, expired_at TEXT,
+  UNIQUE (parking_id, kind)
+);
+
+CREATE TABLE notification_deliveries (
+  id INTEGER PRIMARY KEY,
+  notification_id INTEGER NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  channel TEXT NOT NULL CHECK (channel IN ('webpush','email','whatsapp')),
+  endpoint TEXT, status TEXT NOT NULL,          -- pending | sent | failed | skipped
+  attempted_at TEXT, error TEXT,
+  UNIQUE (notification_id, user_id, channel, endpoint)
+);
+
+CREATE TABLE push_subscriptions (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  endpoint TEXT NOT NULL UNIQUE, p256dh TEXT NOT NULL, auth TEXT NOT NULL,
+  ua TEXT, created_at TEXT NOT NULL, last_ok_at TEXT
+);
+
+CREATE TABLE events (                           -- "Kalle flyttade bilen 14:32"
+  id INTEGER PRIMARY KEY, at TEXT NOT NULL,
+  user_id INTEGER, car_id INTEGER, parking_id INTEGER,
+  kind TEXT NOT NULL, detail TEXT
+);
+
+CREATE TABLE feedback (
+  id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id),
+  body TEXT NOT NULL, page TEXT, user_agent TEXT, app_version TEXT,
+  created_at TEXT NOT NULL, resolved_at TEXT
+);
+
+-- geodata: rebuilt atomically by ingest
+CREATE TABLE miljo_rules (
+  gid INTEGER PRIMARY KEY,
+  day INTEGER NOT NULL CHECK (day BETWEEN 1 AND 30),
+  start_hour INTEGER NOT NULL CHECK (start_hour BETWEEN 0 AND 23),
+  end_hour INTEGER NOT NULL CHECK (end_hour BETWEEN 1 AND 24),
+  tid_label TEXT NOT NULL, rule_text TEXT NOT NULL,
+  geom TEXT NOT NULL,                           -- JSON [[lon,lat],…]
+  min_lon REAL NOT NULL, min_lat REAL NOT NULL, max_lon REAL NOT NULL, max_lat REAL NOT NULL
+);
+CREATE VIRTUAL TABLE miljo_rules_rtree USING rtree(id, min_lon, max_lon, min_lat, max_lat);
+
+CREATE TABLE park_sections (
+  gid INTEGER PRIMARY KEY, taxa TEXT,
+  area_codes TEXT NOT NULL,                     -- JSON list, normalised
+  area_raw TEXT NOT NULL,                       -- what the dataset said
+  antal_platser INTEGER, typ TEXT,
+  geom TEXT NOT NULL,
+  min_lon REAL NOT NULL, min_lat REAL NOT NULL, max_lon REAL NOT NULL, max_lat REAL NOT NULL
+);
+CREATE VIRTUAL TABLE park_sections_rtree USING rtree(id, min_lon, max_lon, min_lat, max_lat);
+
+CREATE TABLE dataset_meta (
+  dataset TEXT PRIMARY KEY,                     -- 'miljoparkering' | 'parkeringsavgifter'
+  source_url TEXT NOT NULL, sha256 TEXT NOT NULL, dataset_timestamp TEXT,
+  fetched_at TEXT NOT NULL, feature_count INTEGER NOT NULL, load_version INTEGER NOT NULL
+);
+```
+
+Notes that encode invariants:
+- `ux_one_open_parking` makes invariant 1 unrepresentable rather than "remembered".
+- `UNIQUE (parking_id, kind)` on `notifications` makes invariant 8 structural.
+- `deadline_state`/`deadline_reason` are `NOT NULL` → invariant 2 cannot be violated by a missed branch.
+- `CHECK` on `day`/`hour` catches a source format change at load time, not at 02:00 on the phone.
+- `miljo_rules` stores `rule_text` (the Swedish sentence) so the UI never has to reconstruct it.
+
+---
+
+## 9. The deadline engine
+
+### 9.1 Rules
+
+Given `parked_at` (local Europe/Stockholm), the parking's rule set `R` (each rule = `(day_of_month, start_hour,
+end_hour)`) and `permit_max_days` (7 when the car's permit area matches the section, else 0):
+
+```
+if any r in R is active at parked_at:            -> state ILLEGAL_NOW, deadline = parked_at
+candidates = []
+if permit_max_days > 0: candidates += [(parked_at + permit_max_days days, "permit 7 days")]
+for r in R: candidates += [(next_ban_start(r, parked_at), f"miljöparkering {day}:e {start}-{end}")]
+if candidates empty:                             -> state NO_KNOWN_LIMIT, deadline = NULL
+deadline = min(candidates)
+chill_at    = (deadline date - 1 day) at 18:00
+critical_at = deadline - 4 h;  if that lands before 07:00 local -> 07:00 local on the deadline's date
+```
+
+`next_ban_start` searches this month and the next 24 months for the first occurrence **strictly after**
+`parked_at` (so a ban that already ended today rolls to next month; a rule on the 30th skips February).
+`active` means `parked_at.day == day and start_hour <= local_hour < end_hour`.
+
+Tunables (env, with these defaults): `PERMIT_MAX_DAYS=7`, `WARN_CHILL_LOCAL_TIME=18:00`,
+`WARN_CHILL_DAYS_BEFORE=1`, `WARN_CRITICAL_HOURS_BEFORE=4`, `WARN_CRITICAL_EARLIEST_LOCAL=07:00`,
+`GEO_MILJO_RADIUS_M=20`, `GEO_SECTION_RADIUS_M=15`, `GEO_CONFIRM_SAME_CURB_M=4`,
+`GEO_CONSERVATIVE_RADIUS_M=12`, `GPS_SAMPLE_SECONDS=8`, `GPS_MIN_SAMPLES=3`, `GPS_MAX_ACCURACY_M=40`,
+`INGEST_REFRESH_HOURS=24`, `TZ=Europe/Stockholm`.
+
+### 9.2 Verified example table
+
+Produced by the reference implementation (mirror it as `tests/test_deadlines.py`; the plan's numbers are the
+test expectations, not prose). Case K/J cross the 2027 DST switch; case L has a chill warning that would fall
+before the parking happened; case M proves `min()` across two rules.
+
+| Case | Parked at | Rules (day:hours) | Permit d | Deadline | State | Reason | Chill warn | Critical warn | Note |
+|------|-----------|-------------------|----------|----------|-------|--------|-----------|---------------|------|
+| A | 2026-12-12 16:30 | 13:08–12 | 7 | 2026-12-13 08:00 CET | OK | miljöparkering 13:e 08–12 | 2026-12-12 18:00 | 2026-12-13 07:00 | ban tomorrow |
+| B | 2026-12-12 16:30 | 17:08–12 | 7 | 2026-12-17 08:00 CET | OK | miljöparkering 17:e 08–12 | 2026-12-16 18:00 | 2026-12-17 07:00 | ban beats 7-day |
+| C | 2026-12-12 16:30 | — | 7 | 2026-12-19 16:30 CET | OK | permit 7 days | 2026-12-18 18:00 | 2026-12-19 12:30 | no ban → 7-day only |
+| D | 2026-12-12 16:30 | 7:08–12 | 7 | 2026-12-19 16:30 CET | OK | permit 7 days | 2026-12-18 18:00 | 2026-12-19 12:30 | this month's ban already passed |
+| E | 2026-12-13 09:00 | 13:08–12 | 7 | 2026-12-13 09:00 CET | ILLEGAL_NOW | ban active (day 13) | – | – | parked inside an active ban |
+| F | 2026-12-13 12:00 | 13:08–12 | 7 | 2026-12-20 12:00 CET | OK | permit 7 days | 2026-12-19 18:00 | 2026-12-20 08:00 | parked at the minute the ban ends |
+| G | 2026-12-12 16:30 | 17:18–22 | 0 | 2026-12-17 18:00 CET | OK | miljöparkering 17:e 18–22 | 2026-12-16 18:00 | 2026-12-17 14:00 | guest without permit, evening ban |
+| H | 2026-12-12 16:30 | — | 0 | – | NO_KNOWN_LIMIT | no rule known | – | – | guest, no ban nearby |
+| I | 2027-02-01 10:00 | 30:08–12 | 7 | 2027-02-08 10:00 CET | OK | permit 7 days | 2027-02-07 18:00 | 2027-02-08 07:00 | rule on the 30th does not occur in February |
+| J | 2027-03-27 22:00 | 28:08–12 | 7 | 2027-03-28 08:00 **CEST** | OK | miljöparkering 28:e 08–12 | suppressed (before park) | 2027-03-28 07:00 CEST | DST starts 28 Mar 02:00 |
+| K | 2027-03-27 22:00 | — | 7 | 2027-04-03 22:00 CEST | OK | permit 7 days | 2027-04-02 18:00 | 2027-04-03 18:00 | 7 days across the DST switch |
+| L | 2026-12-13 07:59 | 13:08–12 | 0 | 2026-12-13 08:00 CET | OK | miljöparkering 13:e 08–12 | suppressed (before park) | 2026-12-13 07:00 | ban in one minute; only 59 min of warning possible |
+| M | 2026-12-12 16:30 | 15:08–12, 14:12–16 | 7 | 2026-12-14 12:00 CET | OK | miljöparkering 14:e 12–16 | 2026-12-13 18:00 | 2026-12-14 08:00 | two rules, earliest wins |
+
+Intentional, do not "fix": case J's chill warning is suppressed because it would precede the parking; case L's
+critical warning is only 59 minutes ahead; case I's deadline is the permit rule because the day-30 rule has no
+February occurrence.
+
+### 9.3 Rule-set selection at logging time (verified fixtures)
+
+`GET /api/rules/nearby` returns candidates, then the client posts back a choice. Three fixtures to run as
+integration tests (all inside GK-Z; `now` fixed at 2026-12-12 16:30 for expectations):
+
+| Fixture point (lat, lon) | Miljö candidates (gid @ m, next ban) | Park section | Confirmed → deadline | Conservative (12 m) → deadline |
+|---|---|---|---|---|
+| 55.601067, 12.971059 | 3930992 @ 0.0 m, day 4 12–16 → 2027-01-04 12:00; 3931583 @ 14.6 m, day 3 12–16 → 2027-01-03 12:00 | 1453 (`GK-Z`, 38 places) | 2026-12-19 16:30 (permit) | 2026-12-19 16:30 (permit still earliest) |
+| 55.598845, 12.971748 | 3929693 @ 0.0 m, day 18 08–12 → 2026-12-18 08:00; 3929692 @ 9.3 m, same rule | 310 (`GK-Z`, 8 places) | 2026-12-18 08:00 | 2026-12-18 08:00 |
+| 55.602857, 12.977609 | 3930620 @ 0.0 m, day 6 12–16 → 2027-01-06 12:00; 3930921 @ 7.4 m, day 15 08–12 → 2026-12-15 08:00 | 1060 (`GK-Z`, 23 places) | 2026-12-19 16:30 (permit) | **2026-12-15 08:00** |
+
+Row 3 is the whole reason D6 exists: same coordinates, 4 days of difference between "the kerb I tapped" and
+"the safe union". It is also the acceptance fixture for phase 4.
+
+### 9.4 Confidence and uncertainty
+
+`deadline_confidence` is `confirmed` when the user tapped a curb, `conservative` when they chose "vet inte".
+The card renders three states:
+
+| Situation | Card |
+|---|---|
+| `OK`, confirmed | `Flytta senast: sön 13 dec 08:00` + `Miljöparkering 13:e, 08–12 · 0 m` |
+| `OK`, conservative | same, plus `Osäker: 2 regler inom 12 m – kolla skylten` |
+| `ILLEGAL_NOW` | red `P-FÖRBUD GÄLLER NU till 12:00` |
+| `NO_KNOWN_LIMIT` | `Ingen känd datumregel här – kontrollera skylten` |
+| data older than 48 h | yellow `Reglerna uppdaterades för X dagar sedan` |
+| no rules within radius at all | `Inga datumregler hittades nära bilen` (not "legal") |
+
+### 9.5 Recompute triggers
+
+Deadline is recomputed (and `parking_rules` re-snapshotted only if the rule set changed) when:
+a parking is created, an ingest completes, the car's permit settings change, or an admin forces it from
+`/admin/data`. A recompute never touches `parked_at`. If the recomputed deadline is earlier than the current
+one, pending notification rows are moved earlier; deliveries already sent are not un-sent (log an `events` row
+`deadline_moved_earlier` so the user sees why).
+
+### 9.6 Notification scheduling
+
+- On creation: insert `chill`/`critical` rows with `due_at` from §9.1, **skipping any `due_at < parked_at`**
+  (invariant 9).
+- Worker tick (60 s): `SELECT … FROM notifications WHERE sent_at IS NULL AND cancelled_at IS NULL AND
+  expired_at IS NULL AND due_at <= now`. For each: claim with
+  `UPDATE notifications SET sent_at=? WHERE id=? AND sent_at IS NULL` and require `rowcount == 1`, then fan out
+  to `notification_deliveries` (one per user × subscribed channel). A failed channel writes `status='failed'`
+  and the other channel still proceeds.
+- If `now > deadline_at + 6 h` and unsent → `expired_at` instead of sending (`Missad påminnelse` in history).
+- Parking ends → `cancelled_at = now` for pending rows.
+- On boot after downtime: run one tick immediately (catch-up), same code path, same claims.
+
+---
+
+## 10. API and authorization
+
+JSON under `/api`, HTML everywhere else. All JSON responses are `application/json`; all state-changing calls
+require a session cookie **and** an `X-CSRF-Token` header matching the session's CSRF value (double submit).
+Errors: `{"error": {"code": "...", "message": "<svensk text>"}}`.
+
+| Method | Route | Auth | Body / query | Response |
+|---|---|---|---|---|
+| GET | `/healthz` | – | – | `{ok, version, dataset_age_hours}` |
+| GET | `/api/state` | user | – | current car + open parking + deadline + rules + last event + `server_time` |
+| GET | `/api/rules/nearby` | user | `lat, lon` | `{miljo:[{gid,distance_m,day,tid,text,next_ban}], sections:[{gid,distance_m,areas,taxa}]}` |
+| GET | `/api/rules/geojson` | user | `bbox=minLon,minLat,maxLon,maxLat` | GeoJSON FeatureCollection (viewport only) |
+| POST | `/api/parkings` | user | `{lat, lon, accuracy_m, source, section_gid?, chosen_gids?[], note?}` | 201 parking + deadline; 409 if one is already open |
+| POST | `/api/parkings/{id}/end` | user | `{reason: "moved"\|"wrong"}` | 200 + state |
+| GET | `/api/history` | user | `?limit=50&before=` | page of parkings with author + duration |
+| POST | `/api/push/subscribe` | user | `{endpoint, keys:{p256dh,auth}, ua}` | 201 |
+| DELETE | `/api/push/subscribe` | user | `{endpoint}` | 204 |
+| POST | `/api/notifications/test` | user | `{channel}` | 202 (queues one real message) |
+| POST | `/api/feedback` | user | `{body, page}` | 201 |
+| POST | `/api/password` | user | `{current, new}` | 204 |
+| POST | `/api/admin/users` | admin | `{username, display_name, is_admin, email?}` | 201 + one-time password (shown once) |
+| POST | `/api/admin/users/{id}/reset` | admin | – | 200 + one-time password |
+| POST | `/api/admin/users/{id}/disable` | admin | `{disabled}` | 200 |
+| PATCH | `/api/admin/cars/{id}` | admin | `{name?, plate?, permit_area?, permit_max_days?}` | 200 |
+| POST | `/api/admin/ingest` | admin | – | 202 + ingest summary |
+| POST | `/api/admin/feedback/{id}/resolve` | admin | – | 200 |
+
+Authorization matrix (each cell is a test case in `tests/test_api.py`):
+
+| Route group | anonymous | member | admin |
+|---|---|---|---|
+| `/healthz`, `/login` | 200 | 200 | 200 |
+| `/app`, `/historik`, `/installningar`, `/api/state`, `/api/rules/*` | 302 → `/login` | 200 | 200 |
+| `POST /api/parkings`, `/end`, `/feedback`, `/password`, push subscribe | 401 | 200 / 409 as per contract | 200 |
+| `/admin*`, `/api/admin/*` | 302 / 401 | **403** | 200 |
+| `/signup`, `/register`, any user-creation route outside `/api/admin` | 404 | 404 | 404 |
+
+Rate limits: 5 failed logins per (username, IP) per 15 min → 429 with `För många försök, vänta en stund`;
+`POST /api/parkings` capped at 20/h per user (fat-finger guard); everything else best-effort.
+
+---
+
+## 11. Repo layout and what is committed
+
+```
+carhelper/
+├── design.md                  # intent document (human-owned, do not rewrite)
+├── PLAN.md                    # this file
+├── README.md                  # what it is, how to run, how to deploy
+├── AGENTS.md                  # commands + conventions for the next agent
+├── pyproject.toml             # uv project, deps, ruff, pytest config
+├── uv.lock                    # committed
+├── .env.example               # every env var with a safe placeholder
+├── .gitignore
+├── Dockerfile                 # python:3.12-slim, .venv, non-root user
+├── docker-compose.fragment.yaml
+├── src/carhelper/
+│   ├── __main__.py            # uvicorn entry point
+│   ├── app.py                 # FastAPI factory, routes, middleware
+│   ├── config.py              # env parsing, tunables (§9.1)
+│   ├── db.py                  # connection helpers, migrations, schema.sql
+│   ├── schema.sql             # DDL from §8
+│   ├── security.py            # scrypt, sessions, CSRF, rate limit
+│   ├── users.py  parkings.py  feedback.py
+│   ├── geo.py                 # projection, point-segment, candidate queries
+│   ├── rules.py               # area-code normaliser, rule matching, next-ban
+│   ├── deadlines.py           # pure deadline engine (§9.1)
+│   ├── ingest.py              # download → validate → atomic load → meta
+│   ├── worker.py              # tick loop (§9.6), ingest scheduling
+│   ├── cli.py                 # create-admin, ingest, worker, users, deadline-table
+│   ├── notify/{__init__,webpush,email,whatsapp}.py
+│   ├── templates/             # base, login, app, history, settings, feedback, admin/*
+│   └── static/                # app.js, map.js, geolocate.js, style.css, leaflet/, icons, manifest, sw.js
+├── tests/
+│   ├── fixtures/mini_miljo.geojson, mini_parkavg.geojson, area_codes.json
+│   └── test_{deadlines,rules,geo,ingest,auth,api,notify}.py
+├── tools/data_probe.py        # the live-data probes from §6 (not run in CI)
+└── docs/DATA.md               # dataset facts, quirks, refresh + licence notes
+```
+
+Committed: source, DDL, lockfile, fixtures (≈50 features each, licence noted as CC0), docs.
+Generated / gitignored: `.venv`, `__pycache__`, `.env`, `data/*.db*`, `data/cache/`, `data/backups/`,
+`.pytest_cache`, `.ruff_cache`, coverage output. The database is **never** in git; it is rebuildable from
+fixtures plus a live ingest, and the Pi's copy is backed up nightly.
+
+---
+
+## 12. Roadmap
+
+Status table (update on every commit that completes a phase):
+
+| Phase | Title | Status |
+|---|---|---|
+| 0 | Skeleton, tooling, dev loop | todo |
+| 1 | Geodata pipeline + spatial query | todo |
+| 2 | Deadline engine | todo |
+| 3 | Auth, users, admin bootstrap | todo |
+| 4 | Parking log flow + map UI | todo |
+| 5 | Notifications + worker | todo |
+| 6 | Feedback, admin dashboard, PWA polish | todo |
+| 7 | Deploy to Pi + proxy + backups | todo |
+| 8 | Optional extensions (WhatsApp, payments, labels) | todo |
+
+Rules for every phase: the app boots and the suite passes at the end of it; ≤ 10 task bullets; nothing from a
+later phase is needed to satisfy it.
+
+### Phase 0 — Skeleton, tooling, dev loop
+
+**Goal:** a booting app, a passing empty suite, and a documented loop, so every later phase starts with proof.
+
+- [ ] `uv init` style `pyproject.toml`: deps `fastapi`, `uvicorn[standard]`, `jinja2`, `pywebpush`, `pytest`,
+      `pytest-asyncio`, `ruff`; `requires-python = ">=3.12"`; package `carhelper` under `src/`.
+- [ ] `src/carhelper/app.py` with app factory, `/healthz`, static mount, Jinja2 setup, request id logging.
+- [ ] `config.py` with every env var in §9.1 plus `SECRET_KEY`, `DATABASE_PATH`, `VAPID_*`, `SMTP_*`; fails
+      loudly at boot when a required secret is missing (no silent defaults).
+- [ ] `.env.example`, `.gitignore`, `README.md` (run + deploy sketch), `AGENTS.md` (commands, conventions,
+      "read PLAN.md §3 before changing behaviour").
+- [ ] `ruff` and `pytest` config; one real test: `/healthz` returns 200 and a version string.
+- [ ] `Dockerfile` that installs from `uv.lock` into `.venv` and runs as non-root.
+
+**Acceptance:** `uv sync && uv run pytest -q` green; `uv run uvicorn carhelper.app:app --port 8000` serves
+`/healthz` → 200 JSON; `uv run ruff check .` clean; `docker build` succeeds; missing `SECRET_KEY` makes the
+app exit with a one-line error.
+
+### Phase 1 — Geodata pipeline + spatial query
+
+**Goal:** the app can answer "which rules apply 7 m from this point" from real Malmö data, offline-testable.
+
+- [ ] `schema.sql` with the **whole** §8 schema (all tables, indexes, rtree) applied by `db.init()`.
+- [ ] `ingest.py`: `fetch()` (httpx, UA `carhelper/0.x`, 60 s timeout, cached to `data/cache/`), `validate()`
+      (feature count floor 1 500 / 2 500, geometry `LineString`, `day` 1–30, `tid` regex, no null geometry, no
+      second ban inside one `copy_value`), `load()` (single transaction: delete + insert + rtree + meta),
+      `summary()`.
+- [ ] `rules.py`: area-code normaliser (§6.2) with the 52 raw variants as a fixture; `next_ban_start`;
+      `ban_active`; `describe()` for UI text.
+- [ ] `geo.py`: equirectangular projection at lat 55.6, point-to-segment distance, `nearby(lat, lon, radius)`
+      using rtree bbox prefilter + exact distance, sorted by distance.
+- [ ] `cli.py`: `ingest --source file:…|url`, `ingest --report` (data-quality counts), `near --lat --lon`.
+- [ ] `docs/DATA.md` with the §6 facts, licence (CC0), refresh notes and the exact portal URLs.
+- [ ] Tests: fixture load; rejection of a Polygon feature / `day=0` / bad `tid`; atomicity (a failure mid-load
+      leaves the previous counts intact); normaliser over all raw variants; `nearby()` on the three §9.3
+      fixtures returns those gids and distances (±0.2 m).
+
+**Acceptance:** `uv run python -m carhelper.cli ingest` against the live URLs prints
+`ok: 2279 miljöregler, 3403 parkeringssträckor, dataset 20261209`; `... near --lat 55.602857 --lon 12.977609`
+prints gid 3930620 @ 0.0 m and gid 3930921 @ 7.4 m; `sqlite3 data/carhelper.db "select count(*) from
+miljo_rules"` = dataset count; the suite passes with the network unplugged (fixtures only).
+
+### Phase 2 — Deadline engine
+
+**Goal:** the table in §9.2 exists as tests and as library code, with no web dependency.
+
+- [ ] `deadlines.py`: `compute(parked_at, rules, permit_max_days) -> Deadline` dataclass exactly as §9.1;
+      pure, no DB, no `now()` inside (caller passes `parked_at`/now explicitly).
+- [ ] `warn_times()` incl. the 07:00 floor and the "chill before parking" suppression.
+- [ ] `tests/test_deadlines.py`: all 13 cases of §9.2 as parametrised assertions (deadline, state, reason,
+      chill, critical), plus month-end, DST both directions, and "no rules + no permit" → `NO_KNOWN_LIMIT`.
+- [ ] `cli.py deadline-table` (or `tools/deadline_table.py`) that prints the markdown table so a later agent can
+      diff the plan against the code.
+- [ ] Property test: for 200 random `(parked_at, rule)` combinations, `deadline >= parked_at` unless
+      `ILLEGAL_NOW`, and the deadline's trigger rule is the one whose next ban equals `deadline`.
+
+**Acceptance:** `uv run pytest tests/test_deadlines.py -q` green with no skips; `pytest --cov` shows
+`deadlines.py` ≥ 95 % line coverage; the printed table matches §9.2 row for row.
+
+### Phase 3 — Auth, users, admin bootstrap
+
+**Goal:** only invited people can see the car; the admin can create and reset accounts.
+
+- [ ] `security.py`: `hash_password`/`verify_password` (scrypt n=2¹⁵, r=8, p=1, 16-byte salt),
+      `new_session`/`load_session`/`revoke`, CSRF token per session, login attempt counter with lockout.
+- [ ] `users.py` + admin routes: create user (return one-time password once), reset, disable, toggle admin;
+      first login forces `/byt-losenord`.
+- [ ] `cli.py create-admin` (idempotent; refuses to run if an admin exists unless `--force`), reads password
+      from env or stdin — never from argv.
+- [ ] Templates: `login.html` with the exact design-doc copy (§7.2), `base.html` (no external assets), minimal
+      CSS with the app's visual identity (see §7.2 strings; dark-friendly, 360 px safe).
+- [ ] Middleware: session → `request.state.user`; `/admin*` guard; 302 for HTML, 401/403 for JSON; CSRF check
+      on all non-GET.
+- [ ] Tests: hash round-trip, wrong password, disabled user, session expiry, CSRF rejection, lockout after 5
+      failures, `/signup` 404, member gets 403 on `/admin`.
+
+**Acceptance:** `uv run python -m carhelper.cli create-admin --username oskar` then login via curl sets a
+`Secure; HttpOnly; SameSite=Lax` cookie; `/app` without a cookie is `302 /login`; the 6th bad login returns 429;
+an admin-created user is forced to change the password on first login.
+
+### Phase 4 — Parking log flow + map UI
+
+**Goal:** the real product: log a parking with a good fix, get a correct deadline, see it on a map.
+
+- [ ] `parkings.py`: create (with rule-set selection, permit detection via `park_sections`, deadline compute,
+      snapshot rows, `events` row, 409 on open parking), end (`moved`/`wrong`), history query.
+- [ ] `templates/app.html` + `static/map.js`: Leaflet vendored, car pin, viewport `geojson` of miljö lines
+      coloured by window (08–12 green, 12–16 blue, 18–22 red, as Malmö's own map does), popups with rule text +
+      next ban, "öppna i kartapp" deep link.
+- [ ] `static/geolocate.js`: the sampling/averaging rule of §7.4, live accuracy readout, manual pin drag.
+- [ ] Logging sheet: candidate list with distances, pre-selected nearest, "Vet inte", save, error states.
+- [ ] Status card per §7.3/§9.4, incl. `ILLEGAL_NOW` and staleness banners.
+- [ ] `historik` page (who/when/where/how long/how it ended, deadline + confidence).
+- [ ] Tests: API contract for create/end/state/history, 409 on double open, permit detection fixtures
+      (GK-Z vs non-GK-Z section), and the two row-3 outcomes of §9.3 (confirmed vs conservative).
+- [ ] Playwright smoke (local only, not in the Pi image): mocked geolocation → tap nearest kerb → deadline
+      `2026-12-19 16:30`; toggle "Vet inte" → `2026-12-15 08:00`.
+
+**Acceptance:** on an iPhone over HTTPS, logging a parking reports `accuracy_m <= 15` and ≥ 3 samples; the
+deadline shown matches `GET /api/state`; ending a parking shows `position okänd` and frees the open-parking
+slot; the page renders correctly at 360 px and the deadline is visible without scrolling at 390 × 844.
+
+### Phase 5 — Notifications + worker
+
+**Goal:** the two warnings actually arrive, exactly once, even across restarts.
+
+- [ ] `worker.py`: asyncio loop (60 s tick) started in the app lifespan under `WORKER_ENABLED=1`; one-shot
+      `--once` mode with an injectable `--now` for tests.
+- [ ] `notify/webpush.py` (pywebpush, VAPID, prune 404/410 subscriptions) and `notify/email.py` (stdlib
+      `smtplib` + `email.message`, STARTTLS, per-recipient failure isolation).
+- [ ] Notification row creation on parking/ingest/permit change (§9.6), claiming + deliveries, cancel on end,
+      expire after deadline + 6 h.
+- [ ] Settings page: per-channel toggles, "Skicka testnotis", iOS install instructions, subscription list with
+      last-success timestamps.
+- [ ] `static/sw.js` handling `push` + `notificationclick` (focus/open `/app`).
+- [ ] Tests: table of due/undue cases against a fixed clock; double-claim race (two threads, one send);
+      restart catch-up; a failed email does not block push; ending a parking cancels the rows.
+
+**Acceptance:** `uv run python -m carhelper.worker --once --now "2026-12-12T18:01:00+01:00"` sends exactly one
+chill push, and a second identical run sends nothing; a real iPhone (PWA installed) receives both warnings with
+the copy from §7.5; an email arrives for the same events.
+
+### Phase 6 — Feedback, admin dashboard, PWA polish
+
+**Goal:** the app is operable by its admin and installable, with the data's health visible.
+
+- [ ] Feedback page + admin inbox (unread count, resolve).
+- [ ] Admin dashboard: dataset age per dataset, feature counts, last ingest result + data-quality warnings,
+      DB size, uptime, current parking, last 20 events.
+- [ ] `/admin/data`: "Uppdatera nu" (queues ingest), last error text, load version history.
+- [ ] Manual deadline correction for a parking (admin): choose rule set / override deadline with a mandatory
+      comment (audit row) — the escape hatch when geodata is wrong.
+- [ ] PWA: `manifest.webmanifest` (name `Vart fan är bilen?!`, short_name `Bilen`, theme colour, 192/512
+      icons), install prompt hint, `apple-mobile-web-app-*` meta.
+- [ ] Empty states and error pages in Swedish (404, 500 with request id).
+
+**Acceptance:** feedback submitted on a phone shows in `/admin/feedback` and can be resolved; the dashboard
+shows dataset age matching `dataset_meta.fetched_at`; the app installs to the iOS home screen with the correct
+name and icon; a manual override is visible in the parking card and in history with its comment.
+
+### Phase 7 — Deploy to the Pi
+
+**Goal:** it runs on `https://bil.broknet.duckdns.org`, survives the weekly reboot, and the data stays fresh.
+
+- [ ] Add the `carhelper` service to `/opt/docker-compose.yaml` (back the file up first), built from
+      `/home/admin/my_apps/carhelper`, `env_file` for secrets, `data` volume, `healthcheck` on `/healthz`,
+      restart `unless-stopped`; bring up **only** that service and diff `docker ps` before/after.
+- [ ] NPM proxy host `bil.broknet.duckdns.org` → `carhelper:8000` by **service name**, wildcard cert id 2,
+      block-common-exploits on (recipe in the homelab skill: DB row **and** the generated conf, then
+      `nginx -t` + reload).
+- [ ] Generate VAPID keys on the Pi, put them in the env file, never in git.
+- [ ] Nightly `sqlite3 .backup` to `data/backups/` with 14-day retention; verify one restore into a scratch DB.
+- [ ] Log rotation (`--log-config` or docker json-file limits: 10 MB × 3).
+- [ ] `docs/DEPLOY.md`: the exact commands, the compose fragment, the env var list, and the rollback line.
+- [ ] Measure: idle RSS (`docker stats --no-stream`), p95 latency of `/api/state` from a phone over 4G.
+
+**Acceptance:** `docker compose ps carhelper` healthy; RSS < 150 MB; `curl --resolve
+bil.broknet.duckdns.org:443:192.168.1.14 https://bil.broknet.duckdns.org/healthz` → 200; geolocation and Web
+Push work from a phone on cellular; after a simulated reboot (`docker restart carhelper`) pending warnings
+still fire exactly once; `dataset_meta.fetched_at` advances within 24 h without intervention.
+
+### Phase 8 — Optional extensions (do not start without a user request)
+
+- WhatsApp channel (`notify/whatsapp.py`): CallMeBot first (per-user key in settings), Meta Cloud API only if the
+  users insist on reliability with a dedicated number.
+- Telegrams bot as an alternative cheap channel.
+- Reverse-geocoded address labels via Nominatim (1 req/parking, cached, polite UA) — off by default.
+- Payment-period tracking (7/30-day) with its own reminder (Q2).
+- Multi-car UI, i18n, self-hosted tiles, family/guest read-only view.
+
+---
+
+## 13. Testing strategy
+
+- **Unit** (fast, no network, no DB): `deadlines`, `rules` normaliser, `geo` distances, `security`.
+- **Integration** (temp SQLite per test, mini fixtures): ingest, parking lifecycle, authorization matrix,
+  notification claiming, admin actions.
+- **Clock discipline:** never call `datetime.now()` inside logic — every function takes `now`/`parked_at`. The
+  only `now()` lives in route handlers and the worker tick, and both read an injectable clock so tests can jump
+  to 18:01.
+- **Fixtures are committed** (`tests/fixtures/mini_*`): ~50 real features each, licence noted (CC0), so CI never
+  touches Malmö's servers. A separate `tools/data_probe.py` hits the live datasets for research and prints the
+  numbers in §6; it is never in the test path.
+- **Browser:** Playwright locally for the logging flow with mocked geolocation (phase 4 onwards). Not installed
+  on the Pi.
+- **No mocks for SQLite.** The engine is the product's second-most important part; test the real thing.
+- Guidance for numbers: any new threshold in code must arrive with a case in `tests/test_deadlines.py` or
+  `test_geo.py`, and §9.2/§9.3 updated in the same commit.
+
+---
+
+## 14. Open questions (mirror of the assumptions)
+
+1. **Q1 — permit area.** Is the car's boendeparkering code `GK-Z`? The data has 183 `GK-Z` sections around
+   12.966–12.983 E / 55.597–55.604 N, but the code is not in the design doc verbatim. (A1)
+2. **Q2 — payment tracking.** Should the app also track the 7/30-day *payment* period, so it can warn before the
+   paid period lapses? Today's plan tracks only the legal 7-day stay. (A3)
+3. **Q3 — WhatsApp.** Is push+email enough, or do we need WhatsApp (which implies CallMeBot or a Meta business
+   number + templates)? Would Telegram be an acceptable cheap substitute? (§6.4)
+4. **Q4 — "date parking".** The design doc asks "Is it date-parking?" — I read this as Malmö's miljöparkering
+   (fixed day-of-month bans). Confirm there is no even/odd datumparkering rule to model. (A6)
+5. **Q5 — domain.** OK to serve it as `bil.broknet.duckdns.org` (public internet, login-protected)?
+6. **Q6 — two users.** Names/usernames to create, and who is admin besides Oskar.
+7. **Q7 — map tiles.** Is calling OpenStreetMap's public tiles from a private 2-user app acceptable, or should
+   the Pi host a tile cache (or use a free provider with a key)? Attribution is required either way.
+8. **Q8 — history retention.** Keep parking history forever, or prune after N months? (Default now: forever, it
+   is a few hundred rows a year.)
+9. **Q9 — "unknown position" wording.** When nobody has logged the car for days, should the app say
+   `position okänd` or keep showing the stale point with a warning? (Default: show it, with the age banner.)
+10. **Q10 — walk-to-car.** Do you want a "navigate to the car" hand-off (Google/Apple Maps) or also a
+    compass/distance readout inside the app? (Default: hand-off only.)
+
+---
+
+## 15. Deviation log
+
+| Date | Phase | What deviated | Why | Follow-up |
+|---|---|---|---|---|
+| 2026-12-12 | – | Plan written from the design doc; no code yet | – | Phase 0 |
+
+---
+
+## 16. Changelog
+
+| Date | Change |
+|---|---|
+| 2026-12-12 | Initial plan: decisions D1–D13/A1–A6, geodata research (Malmö miljöparkering + parking fees, verified), accuracy/ambiguity measurement, deadline engine + verified tables, schema, API, phases 0–8. |
+
+---
+
+## 17. Propagation checklist (use when a decision changes)
+
+After any decision is confirmed or overruled, patch *all* of these in one pass, then re-read the document:
+
+- [ ] §3 decisions log (new `D#`; narrow or mark superseded the `A#` it overrules).
+- [ ] §5.2 invariants it implies — including the consequence the user did not spell out.
+- [ ] §6 facts if the change is about data.
+- [ ] §7 screens and the interaction spec.
+- [ ] §8 schema (constraints that make the new rule unbreakable).
+- [ ] §9 formula, tunables, and the example tables (recompute them, never hand-edit).
+- [ ] §10 API rows and payloads.
+- [ ] §12 phase tasks **and** acceptance checks — a rule nobody verifies is a wish.
+- [ ] §14 open questions (mark resolved, keep the row).
+- [ ] §16 changelog.
