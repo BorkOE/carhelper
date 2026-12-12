@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+
+{% block title %}{{ status }} · Vart fan är bilen?!{% endblock %}
+
+{% block content %}
+<section class="stack">
+  <p class="eyebrow">Fel {{ status }}</p>
+  <h1 class="display">{{ status }}</h1>
+  <div class="card">
+    <p>{{ message }}</p>
+    <p class="muted"><a href="/">Tillbaka till start</a></p>
+  </div>
+</section>
+{% endblock %}

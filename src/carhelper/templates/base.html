@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="sv">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffd166">
+  <title>{% block title %}Vart fan är bilen?!{% endblock %}</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="masthead">
+      <a class="wordmark" href="/">Vart fan är bilen<span class="wordmark-mark">?!</span></a>
+      <span class="version" title="Version">{{ version }}</span>
+    </header>
+
+    <main id="main">
+      {% block content %}{% endblock %}
+    </main>
+
+    <footer class="disclaimer">
+      <p>Obs, använd på egen risk. Vi kan inte garantera att tjänsten alltid fungerar som förväntat.</p>
+    </footer>
+  </div>
+</body>
+</html>

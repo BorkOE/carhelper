@@ -1,0 +1,27 @@
+# Draft fragment for /opt/docker-compose.yaml on the Pi (phase 7 wires the real one).
+# Assumes the repo lives at /home/admin/my_apps/carhelper and secrets in .env there.
+services:
+  carhelper:
+    build:
+      context: /home/admin/my_apps/carhelper
+    image: carhelper:latest
+    container_name: carhelper
+    restart: unless-stopped
+    networks:
+      - default
+    ports:
+      - "127.0.0.1:8096:8000/tcp"
+    env_file:
+      - /home/admin/my_apps/carhelper/.env
+    volumes:
+      - /home/admin/my_apps/carhelper/data:/app/data
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

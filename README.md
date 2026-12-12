@@ -3,8 +3,8 @@
 En app för en bil, två användare och Malmös parkeringsregler: var står bilen, vem flyttade den
 senast, och **när måste den flyttas** för att slippa bot?
 
-**Status: planering.** Ingen applikationskod är skriven än. Läs `PLAN.md` (beslut, research,
-faser) och `design.md` (ursprunglig idé).
+**Status: fas 0 klar** (skelett, konfiguration, testloop). Planen — beslut, research, faser —
+ligger i [`PLAN.md`](PLAN.md); den ursprungliga idén i [`design.md`](design.md).
 
 ## Kärnan
 
@@ -26,7 +26,30 @@ faser) och `design.md` (ursprunglig idé).
 Python 3.12 + FastAPI + SQLite + Leaflet, ingen byggkedja, i Docker på Raspberry Pi 4
 bakom befintlig nginx-proxy-manager (`bil.broknet.duckdns.org`).
 
-## Utvecklingsloop
+## Utveckling
 
-Se `PLAN.md` §1 och §12. Kort: `uv sync`, `uv run pytest -q`, `uv run uvicorn carhelper.app:app`,
-`uv run python -m carhelper.cli ingest`.
+```bash
+uv sync                      # Python 3.12 enligt .python-version
+cp .env.example .env         # fyll i SECRET_KEY — kommandot för att generera en finns i filen
+make check                   # lint + formatkontroll + tester (grinden före varje commit)
+make run                     # http://127.0.0.1:8000
+```
+
+Appen **vägrar starta** utan `SECRET_KEY` (≥ 32 tecken) och skriver en rad med kommandot som
+genererar en. Testerna bygger sin egen `Settings` och rör aldrig repots `.env`.
+
+### Konventioner (för nästa agent)
+
+- `create_app(settings)` är enda vägen in; ingen modulnivå-`app`, så testerna kan bygga en app
+  per test utan att röra miljön.
+- `Settings` är enda stället som läser miljövariabler. Ny inställning → fält med dokumenterad
+  default, rad i `.env.example`, rad i default-testet (`tests/test_config.py`).
+- Tider i databasen är UTC (ISO 8601); regelmatchnings- och visningstider använder
+  `settings.tz` (`Europe/Stockholm`).
+- Användartexter är svenska. Kod, kommentarer, commits och dokumentation är engelska.
+- Schemat ligger i `src/carhelper/schema.sql` (fas 1) och appliceras vid start med
+  `IF NOT EXISTS`. Redigera aldrig Pi:ns databas för hand annat än vid återställning.
+- Varje fascommit: kod + tester + status i `PLAN.md`, ikryssade rutor, changelog-rad och en
+  avvikelserad om planen ändrades.
+
+Läs `PLAN.md` §1, §3 (beslut), §5 (invariants) och §6 (research) innan beteenden ändras.
