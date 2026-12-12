@@ -4,6 +4,7 @@ import sqlite3
 from pathlib import Path
 from typing import Annotated
 
+import pytest
 from fastapi import Depends
 from fastapi.testclient import TestClient
 
@@ -40,7 +41,44 @@ def test_ensure_database_is_idempotent(settings: Settings) -> None:
     try:
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         row = conn.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()
-        assert row["value"] == "1"
+        assert row["value"] == "2"
+    finally:
+        conn.close()
+
+
+def test_parkings_rejects_a_parking_logged_in_the_future(settings: Settings) -> None:
+    """Invariant 15, enforced by the schema rather than by a service-layer check."""
+    init_db(settings)
+    conn = connect(settings)
+    insert = (
+        "INSERT INTO parkings (car_id, lat, lon, accuracy_m, position_source, time_source, "
+        "parked_at, logged_at, logged_by, deadline_state, deadline_reason, deadline_confidence, "
+        "deadline_computed_at) VALUES (1, 55.602857, 12.977609, 8.0, ?, ?, ?, ?, 1, 'OK', 'x', "
+        "'confirmed', '2026-12-12T10:00:00+00:00')"
+    )
+    try:
+        conn.execute(
+            "INSERT INTO users (id, username, display_name, password_hash, created_at) "
+            "VALUES (1, 'oskar', 'Oskar', 'x', '2026-12-12T09:00:00+00:00')"
+        )
+        conn.execute(
+            "INSERT INTO cars (id, name, created_at) "
+            "VALUES (1, 'Bilen', '2026-12-12T09:00:00+00:00')"
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                insert,
+                ("gps", "user", "2026-12-13T10:00:00+00:00", "2026-12-12T10:00:00+00:00"),
+            )
+        # A retroactively logged parking (parked in the past) is fine.
+        conn.execute(
+            insert,
+            ("pin", "user", "2026-12-11T18:00:00+00:00", "2026-12-12T10:00:00+00:00"),
+        )
+        row = conn.execute(
+            "SELECT position_source, time_source FROM parkings ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        assert (row["position_source"], row["time_source"]) == ("pin", "user")
     finally:
         conn.close()
 

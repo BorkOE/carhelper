@@ -63,8 +63,11 @@ CREATE TABLE IF NOT EXISTS parkings (
   lat                  REAL NOT NULL CHECK (lat BETWEEN -90 AND 90),
   lon                  REAL NOT NULL CHECK (lon BETWEEN -180 AND 180),
   accuracy_m           REAL CHECK (accuracy_m IS NULL OR accuracy_m >= 0),
-  source               TEXT NOT NULL CHECK (source IN ('gps', 'manual')),
-  parked_at            TEXT NOT NULL,
+  -- position_source: how we know where. time_source: how we know when (D17).
+  position_source      TEXT NOT NULL CHECK (position_source IN ('gps', 'pin')),
+  time_source          TEXT NOT NULL CHECK (time_source IN ('now', 'user')),
+  parked_at            TEXT NOT NULL,   -- UTC, when the car was parked (may be in the past)
+  logged_at            TEXT NOT NULL,   -- UTC, when this row was created (invariant 15)
   logged_by            INTEGER NOT NULL REFERENCES users(id),
   note                 TEXT,
   address_label        TEXT,
@@ -79,7 +82,10 @@ CREATE TABLE IF NOT EXISTS parkings (
   deadline_computed_at TEXT NOT NULL,
   ended_at             TEXT,
   ended_by             INTEGER REFERENCES users(id),
-  ended_reason         TEXT
+  ended_reason         TEXT CHECK (ended_reason IN ('moved', 'superseded', 'wrong')),
+  -- Invariant 15: a parking is never logged in the future. Both are UTC ISO-8601,
+  -- which compares lexicographically.
+  CHECK (parked_at <= logged_at)
 );
 -- Invariant 1: at most one open parking per car.
 CREATE UNIQUE INDEX IF NOT EXISTS ux_one_open_parking
