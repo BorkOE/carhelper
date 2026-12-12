@@ -54,8 +54,41 @@ CREATE TABLE IF NOT EXISTS cars (
   plate            TEXT,
   permit_area      TEXT,
   permit_max_days  INTEGER NOT NULL DEFAULT 7 CHECK (permit_max_days BETWEEN 1 AND 30),
-  created_at       TEXT NOT NULL
+  created_at       TEXT NOT NULL,
+  created_by       INTEGER REFERENCES users(id),
+  archived_at      TEXT
 );
+
+-- Who may see and act on a car (PLAN.md D18). Role 'owner' can invite/revoke and edit
+-- the car; 'member' can log and end parkings. The partial unique index is invariant 21.
+CREATE TABLE IF NOT EXISTS car_members (
+  id         INTEGER PRIMARY KEY,
+  car_id     INTEGER NOT NULL REFERENCES cars(id) ON DELETE CASCADE,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role       TEXT NOT NULL CHECK (role IN ('owner', 'member')),
+  added_by   INTEGER REFERENCES users(id),
+  added_at   TEXT NOT NULL,
+  revoked_at TEXT,
+  UNIQUE (car_id, user_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_car_single_owner
+  ON car_members(car_id) WHERE role = 'owner' AND revoked_at IS NULL;
+CREATE INDEX IF NOT EXISTS ix_car_members_user ON car_members(user_id);
+
+-- Single-use invite links. Only the hash is stored (invariant 22).
+CREATE TABLE IF NOT EXISTS car_invites (
+  id          INTEGER PRIMARY KEY,
+  car_id      INTEGER NOT NULL REFERENCES cars(id) ON DELETE CASCADE,
+  token_hash  TEXT NOT NULL UNIQUE,
+  role        TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('owner', 'member')),
+  created_by  INTEGER NOT NULL REFERENCES users(id),
+  created_at  TEXT NOT NULL,
+  expires_at  TEXT NOT NULL,
+  accepted_by INTEGER REFERENCES users(id),
+  accepted_at TEXT,
+  revoked_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_car_invites_car ON car_invites(car_id);
 
 CREATE TABLE IF NOT EXISTS parkings (
   id                   INTEGER PRIMARY KEY,

@@ -41,7 +41,7 @@ def test_ensure_database_is_idempotent(settings: Settings) -> None:
     try:
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         row = conn.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()
-        assert row["value"] == "2"
+        assert row["value"] == "3"
     finally:
         conn.close()
 
@@ -79,6 +79,43 @@ def test_parkings_rejects_a_parking_logged_in_the_future(settings: Settings) -> 
             "SELECT position_source, time_source FROM parkings ORDER BY id DESC LIMIT 1"
         ).fetchone()
         assert (row["position_source"], row["time_source"]) == ("pin", "user")
+    finally:
+        conn.close()
+
+
+def test_car_membership_is_shared_but_single_owner(settings: Settings) -> None:
+    """Invariants 21/22: one owner per car, one membership row per user, unique invite tokens."""
+    init_db(settings)
+    conn = connect(settings)
+    member = "INSERT INTO car_members (car_id, user_id, role, added_at) VALUES (?, ?, ?, ?)"
+    try:
+        for user_id, name in ((1, "oskar"), (2, "gäst")):
+            conn.execute(
+                "INSERT INTO users (id, username, display_name, password_hash, created_at) "
+                "VALUES (?, ?, ?, 'x', '2026-12-12T09:00:00+00:00')",
+                (user_id, name, name),
+            )
+        conn.execute(
+            "INSERT INTO cars (id, name, created_at, created_by) "
+            "VALUES (1, 'Volvon', '2026-12-12T09:00:00+00:00', 1)"
+        )
+        conn.execute(member, (1, 1, "owner", "2026-12-12T09:00:00+00:00"))
+        # A second active owner on the same car is impossible.
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(member, (1, 2, "owner", "2026-12-12T09:00:00+00:00"))
+        # The same user cannot hold two membership rows for one car.
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(member, (1, 1, "member", "2026-12-12T09:00:00+00:00"))
+        # A second member is fine.
+        conn.execute(member, (1, 2, "member", "2026-12-12T09:00:00+00:00"))
+
+        invite = (
+            "INSERT INTO car_invites (car_id, token_hash, created_by, created_at, expires_at) "
+            "VALUES (1, ?, 1, '2026-12-12T09:00:00+00:00', '2026-12-26T09:00:00+00:00')"
+        )
+        conn.execute(invite, ("a" * 64,))
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(invite, ("a" * 64,))
     finally:
         conn.close()
 

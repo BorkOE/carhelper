@@ -1,7 +1,8 @@
 # Vart fan är bilen?!
 
-En app för en bil, två användare och Malmös parkeringsregler: var står bilen, vem flyttade den
-senast, och **när måste den flyttas** för att slippa bot?
+En app för några bilar och människorna som delar dem: var står bilen, vem flyttade den senast, och
+**när måste den flyttas** för att slippa bot? Man blir inbjuden till en bil och ser bara de bilar man
+tillhör.
 
 **Status: fas 1 klar** (geodata, databas, tester). Planen — beslut, research, faser — ligger i
 [`PLAN.md`](PLAN.md); den ursprungliga idén i [`design.md`](design.md); datakällor och egenheter i
@@ -9,7 +10,9 @@ senast, och **när måste den flyttas** för att slippa bot?
 
 ## Kärnan
 
-- Logga var bilen är parkerad (telefonens GPS, ~10 m, medelvärde av flera mätningar).
+- Flera bilar, var och en med sina egna medlemmar (ägare bjuder in via engångslänk).
+- Logga var en bil är parkerad (telefonens GPS, ~10 m, medelvärde av flera mätningar) — eller i
+  efterhand: släpp en nål på kartan och ange tiden den parkerades.
 - Interaktiv karta över bilens position.
 - "Senast laglig tid" beräknad från Malmös öppna geodata för **miljöparkering**
   (gatustädning, fast datum per gaturegenskap) och boendeparkeringens **7-dagarsregel**.

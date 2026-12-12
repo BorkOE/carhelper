@@ -17,7 +17,7 @@ from .config import Settings
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
 # Bumped when the schema changes. There is no migration machinery yet: while the app is
 # unreleased, a bump means "delete data/carhelper.db and re-run the ingest" (PLAN.md §15).
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
 
 
 def connect(settings: Settings) -> sqlite3.Connection:
