@@ -1,7 +1,7 @@
 """SQLite access.
 
-One database file, WAL, foreign keys on. Phase 1 adds ``schema.sql`` and the ingest
-that fills it; this module only owns connections, pragmas and the schema hook.
+One database file, WAL, foreign keys on. ``init_db`` applies ``schema.sql`` (every
+statement is ``IF NOT EXISTS``, so it is safe on every boot) and records the version.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from fastapi import Request
 from .config import Settings
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
+SCHEMA_VERSION = "1"
 
 
 def connect(settings: Settings) -> sqlite3.Connection:
@@ -28,16 +29,20 @@ def connect(settings: Settings) -> sqlite3.Connection:
     return conn
 
 
-def ensure_database(settings: Settings) -> None:
-    """Create the database file and apply ``schema.sql`` when it exists.
+def init_db(settings: Settings) -> None:
+    """Create the database file, apply the schema and record its version.
 
-    Runs at boot and is safe to call repeatedly: the schema file is written with
-    ``IF NOT EXISTS`` so a restart never touches existing rows.
+    Runs at boot and is safe to call repeatedly — a restart never touches existing rows.
     """
     conn = connect(settings)
     try:
         if SCHEMA_PATH.is_file():
             conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+            conn.execute(
+                "INSERT INTO schema_meta (key, value) VALUES ('schema_version', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (SCHEMA_VERSION,),
+            )
     finally:
         conn.close()
 

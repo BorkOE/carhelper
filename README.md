@@ -3,8 +3,9 @@
 En app för en bil, två användare och Malmös parkeringsregler: var står bilen, vem flyttade den
 senast, och **när måste den flyttas** för att slippa bot?
 
-**Status: fas 0 klar** (skelett, konfiguration, testloop). Planen — beslut, research, faser —
-ligger i [`PLAN.md`](PLAN.md); den ursprungliga idén i [`design.md`](design.md).
+**Status: fas 1 klar** (geodata, databas, tester). Planen — beslut, research, faser — ligger i
+[`PLAN.md`](PLAN.md); den ursprungliga idén i [`design.md`](design.md); datakällor och egenheter i
+[`docs/DATA.md`](docs/DATA.md).
 
 ## Kärnan
 
@@ -33,6 +34,9 @@ uv sync                      # Python 3.12 enligt .python-version
 cp .env.example .env         # fyll i SECRET_KEY — kommandot för att generera en finns i filen
 make check                   # lint + formatkontroll + tester (grinden före varje commit)
 make run                     # http://127.0.0.1:8000
+make ingest                  # ladda Malmös öppna geodata (kräver nät)
+make near                    # visa reglerna kring en testkoordinat i GK-Z
+make status                  # vad som är inläst och när
 ```
 
 Appen **vägrar starta** utan `SECRET_KEY` (≥ 32 tecken) och skriver en rad med kommandot som

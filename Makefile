@@ -1,4 +1,4 @@
-.PHONY: sync check lint format test run clean
+.PHONY: sync check lint format test run ingest near status clean
 
 sync:
 	uv sync
@@ -17,6 +17,15 @@ test:
 
 run:
 	uv run python -m carhelper
+
+ingest:
+	uv run python -m carhelper.cli ingest --report
+
+near:
+	uv run python -m carhelper.cli near --lat 55.602857 --lon 12.977609
+
+status:
+	uv run python -m carhelper.cli status
 
 clean:
 	rm -rf .pytest_cache .ruff_cache

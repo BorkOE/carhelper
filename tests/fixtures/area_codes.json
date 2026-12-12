@@ -1,0 +1,409 @@
+{
+ "note": "golden file: every distinct boendeomradekod in the full dataset (2026-12-12)",
+ "variants": [
+  {
+   "raw": "Ingen",
+   "count": 1154,
+   "codes": []
+  },
+  {
+   "raw": "Boende GK-Z",
+   "count": 170,
+   "codes": [
+    "GK-Z"
+   ]
+  },
+  {
+   "raw": "Boende GK-U",
+   "count": 142,
+   "codes": [
+    "GK-U"
+   ]
+  },
+  {
+   "raw": "Boende GK-C",
+   "count": 128,
+   "codes": [
+    "GK-C"
+   ]
+  },
+  {
+   "raw": "Boende GK-L",
+   "count": 120,
+   "codes": [
+    "GK-L"
+   ]
+  },
+  {
+   "raw": "Boende GK-Å",
+   "count": 101,
+   "codes": [
+    "GK-Å"
+   ]
+  },
+  {
+   "raw": "Boende GK-J",
+   "count": 97,
+   "codes": [
+    "GK-J"
+   ]
+  },
+  {
+   "raw": "Boende GK-R",
+   "count": 97,
+   "codes": [
+    "GK-R"
+   ]
+  },
+  {
+   "raw": "Boende GK-W",
+   "count": 93,
+   "codes": [
+    "GK-W"
+   ]
+  },
+  {
+   "raw": "Boende GK-D",
+   "count": 86,
+   "codes": [
+    "GK-D"
+   ]
+  },
+  {
+   "raw": "Boende-01",
+   "count": 76,
+   "codes": [
+    "Boende-01"
+   ]
+  },
+  {
+   "raw": "Boende GK-Ö",
+   "count": 65,
+   "codes": [
+    "GK-Ö"
+   ]
+  },
+  {
+   "raw": "Boende GK-B",
+   "count": 60,
+   "codes": [
+    "GK-B"
+   ]
+  },
+  {
+   "raw": "Boende GK-T",
+   "count": 55,
+   "codes": [
+    "GK-T"
+   ]
+  },
+  {
+   "raw": "Boende 12",
+   "count": 52,
+   "codes": [
+    "Boende-12"
+   ]
+  },
+  {
+   "raw": "Boende GK-I",
+   "count": 51,
+   "codes": [
+    "GK-I"
+   ]
+  },
+  {
+   "raw": "Boende GK-A",
+   "count": 50,
+   "codes": [
+    "GK-A"
+   ]
+  },
+  {
+   "raw": "Boende GK-P",
+   "count": 48,
+   "codes": [
+    "GK-P"
+   ]
+  },
+  {
+   "raw": "Boende-04",
+   "count": 47,
+   "codes": [
+    "Boende-04"
+   ]
+  },
+  {
+   "raw": "Boende 08",
+   "count": 46,
+   "codes": [
+    "Boende-08"
+   ]
+  },
+  {
+   "raw": "Boende GK-S",
+   "count": 45,
+   "codes": [
+    "GK-S"
+   ]
+  },
+  {
+   "raw": "Boende GK-G",
+   "count": 43,
+   "codes": [
+    "GK-G"
+   ]
+  },
+  {
+   "raw": "Boende-03",
+   "count": 43,
+   "codes": [
+    "Boende-03"
+   ]
+  },
+  {
+   "raw": "Boende GK-V",
+   "count": 41,
+   "codes": [
+    "GK-V"
+   ]
+  },
+  {
+   "raw": "Boende 07",
+   "count": 40,
+   "codes": [
+    "Boende-07"
+   ]
+  },
+  {
+   "raw": "Boende-06",
+   "count": 40,
+   "codes": [
+    "Boende-06"
+   ]
+  },
+  {
+   "raw": "Boende GK-E",
+   "count": 38,
+   "codes": [
+    "GK-E"
+   ]
+  },
+  {
+   "raw": "Boende GK-K",
+   "count": 35,
+   "codes": [
+    "GK-K"
+   ]
+  },
+  {
+   "raw": "Boende GK-N",
+   "count": 34,
+   "codes": [
+    "GK-N"
+   ]
+  },
+  {
+   "raw": "Boende GK-F",
+   "count": 29,
+   "codes": [
+    "GK-F"
+   ]
+  },
+  {
+   "raw": "Boende GK-M",
+   "count": 29,
+   "codes": [
+    "GK-M"
+   ]
+  },
+  {
+   "raw": "Boende GK-Q",
+   "count": 25,
+   "codes": [
+    "GK-Q"
+   ]
+  },
+  {
+   "raw": "taxa E Boende GK-Å",
+   "count": 23,
+   "codes": [
+    "GK-Å"
+   ]
+  },
+  {
+   "raw": "Boende 05",
+   "count": 21,
+   "codes": [
+    "Boende-05"
+   ]
+  },
+  {
+   "raw": "Boende 11",
+   "count": 21,
+   "codes": [
+    "Boende-11"
+   ]
+  },
+  {
+   "raw": "Boende 10",
+   "count": 20,
+   "codes": [
+    "Boende-10"
+   ]
+  },
+  {
+   "raw": "Boende 02",
+   "count": 19,
+   "codes": [
+    "Boende-02"
+   ]
+  },
+  {
+   "raw": "Boende 09",
+   "count": 18,
+   "codes": [
+    "Boende-09"
+   ]
+  },
+  {
+   "raw": "Boende GK-Y",
+   "count": 18,
+   "codes": [
+    "GK-Y"
+   ]
+  },
+  {
+   "raw": "Boende GK-X",
+   "count": 13,
+   "codes": [
+    "GK-X"
+   ]
+  },
+  {
+   "raw": "Boende-13",
+   "count": 13,
+   "codes": [
+    "Boende-13"
+   ]
+  },
+  {
+   "raw": "Boende GK-O",
+   "count": 12,
+   "codes": [
+    "GK-O"
+   ]
+  },
+  {
+   "raw": "Boende 04",
+   "count": 6,
+   "codes": [
+    "Boende-04"
+   ]
+  },
+  {
+   "raw": "Boende GK-Z & Boende-03",
+   "count": 6,
+   "codes": [
+    "Boende-03",
+    "GK-Z"
+   ]
+  },
+  {
+   "raw": "Boende 03",
+   "count": 4,
+   "codes": [
+    "Boende-03"
+   ]
+  },
+  {
+   "raw": "Boende 06",
+   "count": 4,
+   "codes": [
+    "Boende-06"
+   ]
+  },
+  {
+   "raw": "Boende GK-Z och Boende-03",
+   "count": 4,
+   "codes": [
+    "Boende-03",
+    "GK-Z"
+   ]
+  },
+  {
+   "raw": "Boende GK- F",
+   "count": 3,
+   "codes": [
+    "GK-F"
+   ]
+  },
+  {
+   "raw": "Boende GK- Z",
+   "count": 3,
+   "codes": [
+    "GK-Z"
+   ]
+  },
+  {
+   "raw": "taxa E Boende GK-Ö",
+   "count": 3,
+   "codes": [
+    "GK-Ö"
+   ]
+  },
+  {
+   "raw": "Boende 07 och 08",
+   "count": 2,
+   "codes": [
+    "Boende-07"
+   ]
+  },
+  {
+   "raw": "Boende GK-",
+   "count": 2,
+   "codes": []
+  },
+  {
+   "raw": "Boende GK-Å och GK-Ö",
+   "count": 2,
+   "codes": [
+    "GK-Å",
+    "GK-Ö"
+   ]
+  },
+  {
+   "raw": "Boende-05",
+   "count": 2,
+   "codes": [
+    "Boende-05"
+   ]
+  },
+  {
+   "raw": "Boende GK-02",
+   "count": 1,
+   "codes": []
+  },
+  {
+   "raw": "boende GK-U",
+   "count": 1,
+   "codes": [
+    "GK-U"
+   ]
+  },
+  {
+   "raw": "boende GK-W",
+   "count": 1,
+   "codes": [
+    "GK-W"
+   ]
+  },
+  {
+   "raw": "boende-13",
+   "count": 1,
+   "codes": [
+    "Boende-13"
+   ]
+  }
+ ],
+ "unparsed_feature_count": 3
+}

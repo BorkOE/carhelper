@@ -78,6 +78,8 @@ applies). Cite these IDs in code comments, tests and later edits.
 | D12 | Miljöparkering day-of-month semantics: a ban `day=13, 08:00–12:00` means parking is illegal from 08:00 to 12:00 on the 13th of **every** month, and the deadline is the ban **start** | Read off the dataset (`copy_value`: "Parkering förbjuden klockan 08.00 - 12.00 den 13:e i månaden") and Malmö's page ("gäller under några timmar en gång i månaden… även helger och röda dagar"). |
 | D13 | The permit's max stay is **7 × 24 h from the logged parking**; the 24-hour general rule and every "judgement call" rule (crosswalk distance, etc.) are out of scope | Malmö: "Även om du betalat för en längre period måste du alltid flytta ditt fordon var sjunde dag." Conservative reading of "var sjunde dag" = the deadline is exactly `parked_at + 7 days`. |
 | D14 | Config reads a `.env` file itself (25-line stdlib loader in `config.py`; the real environment wins) instead of adding `python-dotenv`; there is no module-level `app` — `create_app(settings)` is the only construction path and the canonical run command is `uv run python -m carhelper` | `cp .env.example .env` then `make run` must work, while the container's `env_file` still wins. A module-level app would read the environment at import time and make per-test Settings impossible. |
+| D15 | The dataset's **prose** (`copy_value`) is authoritative for the ban: it is parsed for `klockan H.H - H.H … den N:e` pairs, extra bans are kept in `extra_bans`, and a row whose text has no day of the month is stored as `kind='other'` and never drives a deadline | Two real rows encode a ban pair for the two sides of the street that the `day`/`tid` columns truncate, and four rows are weekday rules that would otherwise be turned into an invented monthly date. §6.2 has the gids. |
+| D16 | Geodata tables key on a surrogate `id`; `gid` is stored as data and indexed | Parkeringsavgifter reuses `gid` for 2–3 segments of the same area (3 403 rows / 1 679 gids). A gid primary key would drop 1 724 real geometries. |
 | A1 | Assumed: the car's permit area is `GK-Z` (the design doc writes "GKZ"; the dataset spells it `Boende GK-Z`) | `GK-Z` exists in the parking-fee data: 183 sections in a ~1.3 × 0.8 km area around 12.966–12.983 E, 55.597–55.604 N. **Confirm** — §14 Q1. |
 | A2 | Assumed: both users get a normal account; "guest" means a third account created by the admin, not an anonymous view | No-signup rule + privacy rule (hard rules). |
 | A3 | Assumed: the app does **not** track the 7/30-day payment period (the user pays in Malmö's own app); it only tracks the legal 7-day stay | Payment integration does not exist publicly; tracking it manually is a phase-8 candidate. **Confirm** — §14 Q2. |
@@ -181,29 +183,37 @@ Both are also on the portal as CSV and GPKG; **use GeoJSON** (no GDAL at runtime
 | `ikraftadanadedatum`, `timestamp` | `20161205`, `20261209` | provenance only |
 | `geometry` | `LineString` always, WGS84, per street **side** | see §6.3 |
 
-**Parkeringsavgifter schema**: `gid`, `taxa` (7 distinct strings like `Taxa E 10 kr/tim 8–20 …`),
-`boendeomradekod`, `antal_platser` (nullable), `typ_av_parkering` (`Längsgående 6`, `Vinkelrät parkering 2,5`, …),
-`timestamp`, `geometry` = `LineString`.
+**Parkeringsavgifter schema**: `gid` (not unique — see §6.2), `taxa` (7 distinct strings like
+`Taxa E 10 kr/tim 8–20 …`), `boendeomradekod`, `antal_platser` (nullable), `typ_av_parkering`
+(`Längsgående 6`, `Vinkelrät parkering 2,5`, …), `timestamp`, `geometry` = `LineString`.
 
 Consequence: the **permit zone membership is derivable** — a point is "in GK-Z" if the nearest parking-fee
 section is a `GK-Z` section. No zone polygons needed (there is no polygon dataset on the portal; don't hunt).
 
 ### 6.2 Data quirks the ingest must normalise (verified counts)
 
-- `boendeomradekod` is free text with **52 distinct raw spellings** for 40 real codes:
+- `boendeomradekod` is free text with **58 distinct raw spellings** for 40 real codes:
   `Boende GK-Z`, `boende GK-W`, `Boende GK- Z`, `Boende GK-`, `Boende GK-02`, `taxa E Boende GK-Å`,
   `Boende GK-Z & Boende-03`, `Boende 12`, `Boende-12`, `boende-13`, `Ingen` …
   Normaliser with two regexes — `GK[- ]?\s?([A-ZÅÄÖ])\b` → `GK-<letter>` and `Boende[- ]?\s?(\d{2})\b` →
-  `Boende-<nn>` — producing a **set** per section (combos like `GK-Z & Boende-03` are real).
-  **4 rows stay unparsed**: `Boende GK-` ×2, `Boende GK-02` ×1, `boende-13` ×1 (the last is only a
-  case-sensitivity artefact). Log unparsed rows in a data-quality report; never fail the load over them.
-  After normalisation `GK-Z` has **183** sections.
+  `Boende-<nn>`, both case-insensitive — producing a **set** per section (combos like `GK-Z & Boende-03` are
+  real). **3 feature rows stay unparsed**: `Boende GK-` ×2 (gid 1296, two segments), `Boende GK-02` ×1.
+  Unparsed rows are warnings in the data-quality report, never a failed load. After normalisation `GK-Z` has
+  **183** segments. The golden file `tests/fixtures/area_codes.json` pins all 58 spellings.
 - `Ingen` (1 154 rows) means "no permit area", not a code.
+- **`gid` is not unique in Parkeringsavgifter**: 3 403 rows, 1 679 distinct gids — one parking area arrives as
+  2–3 street segments with the same `taxa`/`boendeomradekod`/`antal_platser`. Both geodata tables therefore
+  key on a surrogate row `id`; miljöparkering's `gid` is unique (2 279/2 279).
 - Miljöparkering days 1–30 only: months with 31 days have **no** ban on the 31st. A rule with `day=30` simply
   does not occur in February (case I in §9.2).
-- **Zero** rows contain two bans in one `copy_value` (checked with a regex for a second "klockan … den …"), so
-  the `day`/`tid` columns are authoritative. Keep the check as a load-time assertion anyway (cheap insurance
-  against a schema change).
+- **2 rows encode two bans in one `copy_value`** (gid 3929400, 3929401): "… den 11:e … södra sidan … den 12:e …
+  norra sidan", while the `day`/`tid` columns carry only the 11th. The prose is parsed (`rules.parse_bans_from_text`)
+  and the extra ban is stored in `miljo_rules.extra_bans`; the deadline uses the earliest. An earlier count of
+  `"förbjuden"` occurrences found zero such rows — counting `klockan … den …` pairs is what revealed them.
+- **4 rows are weekday rules, not monthly bans** (gid 3931231, 3931609–3931611): "Parkering förbjuden vardag
+  före sön- helgdag klockan …". They are stored with `kind='other'` (map text only) and excluded from matching:
+  general weekday rules are a non-goal (§4), and letting their `day`/`tid` columns drive a deadline would
+  invent a monthly ban that does not exist.
 - The dataset is regenerated from local traffic regulations; `timestamp` moved between our two downloads of
   the same day's portal listing, so treat refresh as routine.
 
@@ -441,32 +451,43 @@ CREATE TABLE feedback (
   created_at TEXT NOT NULL, resolved_at TEXT
 );
 
--- geodata: rebuilt atomically by ingest
+-- geodata: rebuilt atomically by ingest. Both tables key on a surrogate `id`, because
+-- parkeringsavgifter reuses `gid` for several segments of one parking area (§6.2).
 CREATE TABLE miljo_rules (
-  gid INTEGER PRIMARY KEY,
+  id INTEGER PRIMARY KEY,
+  gid INTEGER NOT NULL,                         -- the dataset's own id (unique here)
   day INTEGER NOT NULL CHECK (day BETWEEN 1 AND 30),
   start_hour INTEGER NOT NULL CHECK (start_hour BETWEEN 0 AND 23),
   end_hour INTEGER NOT NULL CHECK (end_hour BETWEEN 1 AND 24),
   tid_label TEXT NOT NULL, rule_text TEXT NOT NULL,
-  geom TEXT NOT NULL,                           -- JSON [[lon,lat],…]
+  kind TEXT NOT NULL DEFAULT 'monthly'          -- 'other' = stored, never drives a deadline
+       CHECK (kind IN ('monthly', 'other')),
+  extra_bans TEXT NOT NULL DEFAULT '[]',        -- JSON [[day,start,end],…] beyond the primary
+  geom TEXT NOT NULL,                           -- JSON list of polyline parts
   min_lon REAL NOT NULL, min_lat REAL NOT NULL, max_lon REAL NOT NULL, max_lat REAL NOT NULL
 );
+CREATE INDEX ix_miljo_rules_gid ON miljo_rules(gid);
 CREATE VIRTUAL TABLE miljo_rules_rtree USING rtree(id, min_lon, max_lon, min_lat, max_lat);
 
 CREATE TABLE park_sections (
-  gid INTEGER PRIMARY KEY, taxa TEXT,
+  id INTEGER PRIMARY KEY,
+  gid INTEGER NOT NULL,                         -- NOT unique: one area = 2–3 segments
+  taxa TEXT,
   area_codes TEXT NOT NULL,                     -- JSON list, normalised
   area_raw TEXT NOT NULL,                       -- what the dataset said
   antal_platser INTEGER, typ TEXT,
   geom TEXT NOT NULL,
   min_lon REAL NOT NULL, min_lat REAL NOT NULL, max_lon REAL NOT NULL, max_lat REAL NOT NULL
 );
+CREATE INDEX ix_park_sections_gid ON park_sections(gid);
 CREATE VIRTUAL TABLE park_sections_rtree USING rtree(id, min_lon, max_lon, min_lat, max_lat);
 
 CREATE TABLE dataset_meta (
   dataset TEXT PRIMARY KEY,                     -- 'miljoparkering' | 'parkeringsavgifter'
   source_url TEXT NOT NULL, sha256 TEXT NOT NULL, dataset_timestamp TEXT,
-  fetched_at TEXT NOT NULL, feature_count INTEGER NOT NULL, load_version INTEGER NOT NULL
+  fetched_at TEXT NOT NULL,                     -- when this content was loaded
+  checked_at TEXT NOT NULL,                     -- when the source was last polled
+  feature_count INTEGER NOT NULL, load_version INTEGER NOT NULL
 );
 ```
 
@@ -475,7 +496,8 @@ Notes that encode invariants:
 - `UNIQUE (parking_id, kind)` on `notifications` makes invariant 8 structural.
 - `deadline_state`/`deadline_reason` are `NOT NULL` → invariant 2 cannot be violated by a missed branch.
 - `CHECK` on `day`/`hour` catches a source format change at load time, not at 02:00 on the phone.
-- `miljo_rules` stores `rule_text` (the Swedish sentence) so the UI never has to reconstruct it.
+- `miljo_rules` stores `rule_text` (the Swedish sentence) so the UI never has to reconstruct it, and
+  `kind='other'` rows are visible context that the deadline engine must ignore (§9.1 reads `kind='monthly'`).
 
 ---
 
@@ -659,7 +681,7 @@ carhelper/
 ├── tests/
 │   ├── fixtures/mini_miljo.geojson, mini_parkavg.geojson, area_codes.json
 │   └── test_{deadlines,rules,geo,ingest,auth,api,notify}.py
-├── tools/data_probe.py        # the live-data probes from §6 (not run in CI)
+├── tools/build_fixtures.py    # regenerates the committed mini fixtures (never in CI)
 └── docs/DATA.md               # dataset facts, quirks, refresh + licence notes
 ```
 
@@ -677,7 +699,7 @@ Status table (update on every commit that completes a phase):
 | Phase | Title | Status |
 |---|---|---|
 | 0 | Skeleton, tooling, dev loop | **done** |
-| 1 | Geodata pipeline + spatial query | todo |
+| 1 | Geodata pipeline + spatial query | **done** |
 | 2 | Deadline engine | todo |
 | 3 | Auth, users, admin bootstrap | todo |
 | 4 | Parking log flow + map UI | todo |
@@ -719,25 +741,29 @@ line and exit 1, both locally and in the container.
 
 **Goal:** the app can answer "which rules apply 7 m from this point" from real Malmö data, offline-testable.
 
-- [ ] `schema.sql` with the **whole** §8 schema (all tables, indexes, rtree) applied by `db.init()`.
-- [ ] `ingest.py`: `fetch()` (httpx, UA `carhelper/0.x`, 60 s timeout, cached to `data/cache/`), `validate()`
-      (feature count floor 1 500 / 2 500, geometry `LineString`, `day` 1–30, `tid` regex, no null geometry, no
-      second ban inside one `copy_value`), `load()` (single transaction: delete + insert + rtree + meta),
-      `summary()`.
-- [ ] `rules.py`: area-code normaliser (§6.2) with the 52 raw variants as a fixture; `next_ban_start`;
-      `ban_active`; `describe()` for UI text.
-- [ ] `geo.py`: equirectangular projection at lat 55.6, point-to-segment distance, `nearby(lat, lon, radius)`
-      using rtree bbox prefilter + exact distance, sorted by distance.
-- [ ] `cli.py`: `ingest --source file:…|url`, `ingest --report` (data-quality counts), `near --lat --lon`.
-- [ ] `docs/DATA.md` with the §6 facts, licence (CC0), refresh notes and the exact portal URLs.
-- [ ] Tests: fixture load; rejection of a Polygon feature / `day=0` / bad `tid`; atomicity (a failure mid-load
-      leaves the previous counts intact); normaliser over all raw variants; `nearby()` on the three §9.3
-      fixtures returns those gids and distances (±0.2 m).
+**Status: done (2026-12-12).** Verified: live ingest prints the acceptance line; `near` on the §9.3 fixture
+returns the documented gids and distances; 95 tests pass with no network; rtree present; a failed load rolls
+back (`test_a_failed_load_keeps_the_previous_data`).
+
+- [x] `schema.sql` with the **whole** §8 schema (all tables, indexes, rtree) applied by `db.init_db()`.
+- [x] `ingest.py`: download (`urllib`, UA `carhelper/0.x`, 60 s timeout, cached to `data/cache/`), validate
+      (feature count floor 1 500 / 2 500, geometry `LineString`/`MultiLineString`, `day` 1–30, `tid` regex,
+      bounding box must intersect Malmö), load in one transaction (delete + insert + rtree + meta),
+      `IngestReport.ok_line()`.
+- [x] `rules.py`: area-code normaliser (§6.2) pinned by a golden file of all 58 raw spellings; `next_ban_start`;
+      `ban_active`; `parse_tid`; `parse_bans_from_text` (D15); Swedish `rule_label`/`rule_sentence`/`ordinal_sv`.
+- [x] `geo.py`: equirectangular projection at lat 55.6, point-to-segment distance, `nearby()` with the rtree
+      prefilter and exact distance, sorted; `kind='other'` rows excluded from matching.
+- [x] `cli.py`: `ingest --source name=file:…|url --report --force`, `near --lat --lon [--json]`,
+      `status [--json]`; `make ingest/near/status`.
+- [x] `docs/DATA.md` with the §6 facts, licence (CC0), quirk table, refresh recipe.
+- [x] Tests: fixture load, rejections (Polygon, `day` 0/31, bad `tid`, wrong city, count floor), atomicity,
+      normaliser over all variants, `nearby()` on the three §9.3 points, two-ban and weekday-rule handling.
 
 **Acceptance:** `uv run python -m carhelper.cli ingest` against the live URLs prints
-`ok: 2279 miljöregler, 3403 parkeringssträckor, dataset 20261209`; `... near --lat 55.602857 --lon 12.977609`
-prints gid 3930620 @ 0.0 m and gid 3930921 @ 7.4 m; `sqlite3 data/carhelper.db "select count(*) from
-miljo_rules"` = dataset count; the suite passes with the network unplugged (fixtures only).
+`ok: 2279 miljöregler, 3403 parkeringssträckor, dataset 20261209` (+ `4 utan datumregel` in `--report`);
+`... near --lat 55.602857 --lon 12.977609` prints gid 3930620 @ 0.0 m and gid 3930921 @ 7.4 m; the
+`miljo_rules` count equals the dataset count; the suite passes with the network unplugged (fixtures only).
 
 ### Phase 2 — Deadline engine
 
@@ -922,6 +948,11 @@ still fire exactly once; `dataset_meta.fetched_at` advances within 24 h without 
 | 2026-12-12 | 0 | `docker build` verified on the Pi (arm64), not on the dev Mac | macOS here has no Docker daemon | Re-verify in phase 7, where the container is the deliverable |
 | 2026-12-12 | 0 | Container entry point is `python -m carhelper`, not bare `uvicorn` | The missing-`SECRET_KEY` one-liner must hold inside the container too; bare uvicorn prints a traceback | – |
 | 2026-12-12 | 0 | Added `httpx` to the dev deps; `.env` loader is home-grown | `TestClient` needs httpx; a 25-line loader beats another runtime dependency | – |
+| 2026-12-12 | 1 | Geodata tables key on a surrogate `id`; `gid` is data, not a key | Measured: parkeringsavgifter has 3 403 rows but 1 679 gids — a gid key would have silently dropped 1 724 geometries (and the duplicate check would have aborted the load) | D16; schema, geo and tests updated |
+| 2026-12-12 | 1 | Bans are parsed from `copy_value`, with `extra_bans` for the second ban and `kind='other'` for weekday rules | 2 rows encode a south/north-side ban pair the columns truncate; 4 rows are weekday rules that must not become an invented monthly date | D15; §6.2 records the gids |
+| 2026-12-12 | 1 | Downloads use the standard library `urllib`, not `httpx` | One GET with a user agent does not justify an HTTP dependency in the production image; httpx stays a dev dependency for `TestClient` | Keeps the phase-7 image lean |
+| 2026-12-12 | 1 | `ensure_database` renamed to `db.init_db`; `dataset_meta.checked_at` added | The plan's bullet named `db.init()`, and "last polled" is needed to tell a refresh from an actual load | §8 and §11 updated |
+| 2026-12-12 | 1 | `ingest()` takes `enforce_floor=False` for the mini fixtures | The committed fixtures are 51/58 features; the production path still enforces the floor | Covered by its own test |
 
 ---
 
@@ -931,6 +962,7 @@ still fire exactly once; `dataset_meta.fetched_at` advances within 24 h without 
 |---|---|
 | 2026-12-12 | Initial plan: decisions D1–D13/A1–A6, geodata research (Malmö miljöparkering + parking fees, verified), accuracy/ambiguity measurement, deadline engine + verified tables, schema, API, phases 0–8. |
 | 2026-12-12 | Phase 0 done: uv project (Python 3.12), FastAPI factory with request-id logging and HTML/JSON error handlers, `Settings` with every §9.1 tunable + secret validation + a stdlib `.env` loader (D14), SQLite connection module, base template + CSS tokens + placeholder page, `Dockerfile` (non-root, byte-compiled, `python -m carhelper`) and compose fragment, 22 tests, `make check` gate. |
+| 2026-12-12 | Phase 1 done: full schema, geodata ingest (live: 2 279 miljöregler / 2 281 bans, 3 403 sections, CC0), area-code normaliser with a 58-variant golden file, ban parsing from the prose (D15), surrogate geodata ids (D16), rtree + point-to-segment `nearby()`, `ingest`/`near`/`status` CLI, committed mini fixtures + generator, `docs/DATA.md`, 95 tests. |
 
 ---
 

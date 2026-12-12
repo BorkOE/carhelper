@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -17,13 +19,37 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__
 from .config import Settings
-from .db import ensure_database
+from .db import connect, init_db
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = PACKAGE_DIR / "templates"
 STATIC_DIR = PACKAGE_DIR / "static"
 
 log = logging.getLogger("carhelper")
+
+
+def dataset_age_hours(settings: Settings) -> float | None:
+    """Hours since the newest geodata was loaded; ``None`` when nothing is loaded yet."""
+    try:
+        conn = connect(settings)
+    except sqlite3.Error:  # pragma: no cover - unreadable database is a 500 elsewhere
+        return None
+    try:
+        row = conn.execute("SELECT MAX(fetched_at) AS ts FROM dataset_meta").fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    if row is None or not row["ts"]:
+        return None
+    try:
+        fetched = datetime.fromisoformat(row["ts"])
+    except ValueError:
+        return None
+    if fetched.tzinfo is None:
+        fetched = fetched.replace(tzinfo=UTC)
+    hours = (datetime.now(UTC) - fetched).total_seconds() / 3600
+    return round(hours, 1)
 
 
 def configure_logging(level: str) -> None:
@@ -44,7 +70,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         resolved.ensure_dirs()
-        ensure_database(resolved)
+        init_db(resolved)
         app.state.started_at = time.time()
         log.info(
             "starting carhelper %s (db=%s, tz=%s, worker=%s)",
@@ -158,7 +184,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "ok": True,
             "version": __version__,
-            "dataset_age_hours": None,
+            "dataset_age_hours": dataset_age_hours(resolved),
             "uptime_seconds": int(time.time() - started),
         }
 

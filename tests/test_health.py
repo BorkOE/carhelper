@@ -3,6 +3,8 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from carhelper import __version__
+from carhelper.app import create_app
+from carhelper.config import Settings
 
 DISCLAIMER = "Obs, använd på egen risk"
 
@@ -19,6 +21,15 @@ def test_healthz_reports_version_and_request_id(client: TestClient) -> None:
     request_id = response.headers["X-Request-ID"]
     assert len(request_id) == 12
     assert all(char in "0123456789abcdef" for char in request_id)
+
+
+def test_healthz_reports_the_age_of_the_loaded_geodata(loaded: Settings) -> None:
+    with TestClient(create_app(loaded)) as client:
+        response = client.get("/healthz")
+    assert response.status_code == 200
+    age = response.json()["dataset_age_hours"]
+    assert age is not None
+    assert 0 <= age < 1  # just loaded by the fixture
 
 
 def test_index_renders_the_design_doc_copy(client: TestClient) -> None:
