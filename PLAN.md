@@ -262,7 +262,7 @@ Decision D7 stands: push + email in v1; `notify/whatsapp.py` exists as an interf
 | `GET /login` | – | The design doc's login screen, exact copy (§7.2) |
 | `GET /` | user | Redirect to `/app` (or `/login`) |
 | `GET /app` | user | Map + car state + deadline card + "Parkera här" + move/end actions |
-| `GET /app/parkera` | user | Logging flow: GPS capture → confirm curb → save (can be a full-screen sheet, not a route) |
+| – (sheet inside `/app`) | user | Logging flow: GPS capture → confirm kerb → save; a full-screen sheet, not a route |
 | `GET /historik` | user | Parking history: who, when, where, how long, deadline, ended how |
 | `GET /installningar` | user | Notification channels, push enable/test, password change |
 | `GET /feedback` | user | Free-text feedback to the developer |
