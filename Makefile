@@ -1,4 +1,4 @@
-.PHONY: sync check lint format test run ingest near status clean
+.PHONY: sync check lint format test cov run ingest near deadlines status clean
 
 sync:
 	uv sync
@@ -15,6 +15,9 @@ format:
 test:
 	uv run pytest -q
 
+cov:
+	uv run pytest -q --cov=carhelper --cov-report=term-missing
+
 run:
 	uv run python -m carhelper
 
@@ -23,6 +26,9 @@ ingest:
 
 near:
 	uv run python -m carhelper.cli near --lat 55.602857 --lon 12.977609
+
+deadlines:
+	uv run python -m carhelper.cli deadline-table
 
 status:
 	uv run python -m carhelper.cli status

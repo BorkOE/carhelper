@@ -631,10 +631,15 @@ candidates = []
 if permit_max_days > 0: candidates += [(parked_at + permit_max_days days, "permit 7 days")]
 for r in R: candidates += [(next_ban_start(r, parked_at), f"miljöparkering {day}:e {start}-{end}")]
 if candidates empty:                             -> state NO_KNOWN_LIMIT, deadline = NULL
-deadline = min(candidates)
+deadline = min(candidates)                       # a tie goes to the miljöparkering rule
+
 chill_at    = (deadline date - 1 day) at 18:00
-critical_at = deadline - 4 h;  if that lands before 07:00 local -> 07:00 local on the deadline's date
+critical_at = deadline - 4 h;  if that lands before 07:00 local *on the deadline's own
+                                 date* -> 07:00 local that day
 ```
+
+Warnings are **dropped, never clamped**, when their instant is not after `logged_at` (invariant 18): a push
+about a moment that has gone is noise. The status card still shows a deadline that has already passed.
 
 `next_ban_start` searches this month and the next 24 months for the first occurrence **strictly after**
 `parked_at` (so a ban that already ended today rolls to next month; a rule on the 30th skips February).
@@ -663,14 +668,14 @@ before the parking happened; case M proves `min()` across two rules.
 | G | 2026-12-12 16:30 | 17:18–22 | 0 | 2026-12-17 18:00 CET | OK | miljöparkering 17:e 18–22 | 2026-12-16 18:00 | 2026-12-17 14:00 | guest without permit, evening ban |
 | H | 2026-12-12 16:30 | — | 0 | – | NO_KNOWN_LIMIT | no rule known | – | – | guest, no ban nearby |
 | I | 2027-02-01 10:00 | 30:08–12 | 7 | 2027-02-08 10:00 CET | OK | permit 7 days | 2027-02-07 18:00 | 2027-02-08 07:00 | rule on the 30th does not occur in February |
-| J | 2027-03-27 22:00 | 28:08–12 | 7 | 2027-03-28 08:00 **CEST** | OK | miljöparkering 28:e 08–12 | suppressed (before park) | 2027-03-28 07:00 CEST | DST starts 28 Mar 02:00 |
+| J | 2027-03-27 22:00 | 28:08–12 | 7 | 2027-03-28 08:00 **CEST** | OK | miljöparkering 28:e 08–12 | suppressed (before park) | 2027-03-28 07:00 | DST starts 28 Mar 02:00 |
 | K | 2027-03-27 22:00 | — | 7 | 2027-04-03 22:00 CEST | OK | permit 7 days | 2027-04-02 18:00 | 2027-04-03 18:00 | 7 days across the DST switch |
-| L | 2026-12-13 07:59 | 13:08–12 | 0 | 2026-12-13 08:00 CET | OK | miljöparkering 13:e 08–12 | suppressed (before park) | 2026-12-13 07:00 | ban in one minute; only 59 min of warning possible |
+| L | 2026-12-13 07:59 | 13:08–12 | 0 | 2026-12-13 08:00 CET | OK | miljöparkering 13:e 08–12 | suppressed (before park) | suppressed (before park) | ban in one minute; no warning can precede the log |
 | M | 2026-12-12 16:30 | 15:08–12, 14:12–16 | 7 | 2026-12-14 12:00 CET | OK | miljöparkering 14:e 12–16 | 2026-12-13 18:00 | 2026-12-14 08:00 | two rules, earliest wins |
 
 Intentional, do not "fix": case J's chill warning is suppressed because it would precede the parking; case L's
-critical warning is only 59 minutes ahead; case I's deadline is the permit rule because the day-30 rule has no
-February occurrence.
+two warnings are suppressed for the same reason (invariant 18 — a ban one minute away is the status card's job,
+not the worker's); case I's deadline is the permit rule because the day-30 rule has no February occurrence.
 
 ### 9.3 Rule-set selection at logging time (verified fixtures)
 
@@ -840,7 +845,7 @@ Status table (update on every commit that completes a phase):
 |---|---|---|
 | 0 | Skeleton, tooling, dev loop | **done** |
 | 1 | Geodata pipeline + spatial query | **done** |
-| 2 | Deadline engine | todo |
+| 2 | Deadline engine | **done** |
 | 3 | Auth, users, admin bootstrap | todo |
 | 4 | Cars, membership, invitations | todo |
 | 5 | Parking log flow + map UI | todo |
@@ -910,16 +915,20 @@ back (`test_a_failed_load_keeps_the_previous_data`).
 
 **Goal:** the table in §9.2 exists as tests and as library code, with no web dependency.
 
-- [ ] `deadlines.py`: `compute(parked_at, rules, permit_max_days) -> Deadline` dataclass exactly as §9.1;
-      pure, no DB, no `now()` inside (caller passes `parked_at`/now explicitly).
-- [ ] `warn_times(deadline, *, not_before)` incl. the 07:00 floor and dropping every warning whose time is not
+**Status: done (2026-12-13).** Verified: 162 tests pass (64 of them in `test_deadlines.py`), `deadlines.py` at
+100 % line coverage, `deadline-table` prints §9.2 row for row and `test_plan_markdown_matches_the_engine`
+parses the plan's markdown and diffs it against the engine, so the two cannot drift.
+
+- [x] `deadlines.py`: `compute(parked_at, rules, permit_max_days) -> Deadline` dataclass exactly as §9.1;
+      pure, no DB, no `now()` inside (a test walks the module's AST to prove it).
+- [x] `warn_times(deadline, *, not_before)` incl. the 07:00 floor and dropping every warning whose time is not
       after `not_before` (invariant 18 — this is what a retroactively logged parking needs, R16).
-- [ ] `tests/test_deadlines.py`: all 13 cases of §9.2 as parametrised assertions (deadline, state, reason,
+- [x] `tests/test_deadlines.py`: all 13 cases of §9.2 as parametrised assertions (deadline, state, reason,
       chill, critical), plus month-end, DST both directions, "no rules + no permit" → `NO_KNOWN_LIMIT`, and
       three backdating cases: deadline already passed, only the critical warning left, both warnings gone.
-- [ ] `cli.py deadline-table` (or `tools/deadline_table.py`) that prints the markdown table so a later agent can
-      diff the plan against the code.
-- [ ] Property test: for 200 random `(parked_at, rule)` combinations, `deadline >= parked_at` unless
+- [x] `cli.py deadline-table` (or `tools/deadline_table.py`) that prints the markdown table so a later agent can
+      diff the plan against the code. *(`make deadlines`; needs no `SECRET_KEY` and no database.)*
+- [x] Property test: for 200 random `(parked_at, rule)` combinations, `deadline >= parked_at` unless
       `ILLEGAL_NOW`, and the deadline's trigger rule is the one whose next ban equals `deadline`.
 
 **Acceptance:** `uv run pytest tests/test_deadlines.py -q` green with no skips; `pytest --cov` shows
@@ -1142,6 +1151,11 @@ still fire exactly once; `dataset_meta.fetched_at` advances within 24 h without 
 | 2026-12-12 | 1 | `ensure_database` renamed to `db.init_db`; `dataset_meta.checked_at` added | The plan's bullet named `db.init()`, and "last polled" is needed to tell a refresh from an actual load | §8 and §11 updated |
 | 2026-12-12 | 1 | `ingest()` takes `enforce_floor=False` for the mini fixtures | The committed fixtures are 51/58 features; the production path still enforces the floor | Covered by its own test |
 | 2026-12-12 | – | **Phases renumbered** 4→5 … 8→9 to insert "4 Cars, membership, invitations" | Cars must exist before the map UI can show a car; a car phase after the map would have forced a rework of every route | All cross-references swept; the changelog records the new numbering |
+| 2026-12-13 | 2 | §9.2 case L's critical warning is **suppressed**, not 07:00 | The floor puts it at 07:00, which is 59 minutes *before* the 07:59 parking — invariant 18 forbids a `due_at` that early, and the original note ("only 59 min of warning possible") described the floor, not a sendable warning | Table cell and the "intentional, do not fix" note rewritten; `test_both_warnings_can_be_gone_while_the_deadline_is_still_ahead` pins it |
+| 2026-12-13 | 2 | The 07:00 floor is applied only when the natural warning instant falls on the deadline's **own date** | Read literally, "before 07:00 → 07:00 on the deadline's date" jumps *forward* for `WARN_CRITICAL_HOURS_BEFORE` > ~7 (an 08:00 deadline minus 12 h is 20:00 the evening before, which is legal and useful; the literal rule would have produced 06:00 the next morning) | §9.1 formula clarified; `test_warn_tunables_and_the_morning_floor` covers both |
+| 2026-12-13 | 2 | `cli.main()` loads `Settings` only for subcommands that need it; `deadline-table` reads no environment | The table is a pure function of `deadlines.py`; requiring `SECRET_KEY` to print it would make the plan-vs-code diff depend on a secret | `needs_settings` default on each parser |
+| 2026-12-13 | 2 | Deadline reasons use `rules.ordinal_sv` (`1:a`, `22:a`, `13:e`) | §9.1's formula writes `{day}:e`, which would print "22:e" — wrong Swedish for 1, 2, 21 and 22 | Reason strings pinned in `test_reason_strings_are_stable_for_the_database` |
+| 2026-12-13 | 2 | Added `pytest-cov` (dev) and `make cov` | The phase's acceptance is a coverage number, so the gate needs a way to produce it | §16 |
 
 ---
 
@@ -1154,6 +1168,7 @@ still fire exactly once; `dataset_meta.fetched_at` advances within 24 h without 
 | 2026-12-12 | Phase 1 done: full schema, geodata ingest (live: 2 279 miljöregler / 2 281 bans, 3 403 sections, CC0), area-code normaliser with a 58-variant golden file, ban parsing from the prose (D15), surrogate geodata ids (D16), rtree + point-to-segment `nearby()`, `ingest`/`near`/`status` CLI, committed mini fixtures + generator, `docs/DATA.md`, 95 tests. |
 | 2026-12-12 | **Plan change (user request):** R16/D17 — log a forgotten parking by dropping a pin and setting the parked time. Added §2.1 requirement traceability, invariants 15–19, the two-path logging flow (§7.4), `position_source`/`time_source`/`logged_at` + `CHECK (parked_at <= logged_at)` in §8 and `schema.sql`, the passed-deadline card state (§9.4), warning suppression bound to `logged_at` (§9.6), the new API body/409 rule (§10), and phase 2/4/5/6 tasks + acceptance. `SCHEMA_VERSION` bumped to 2 (pre-release: the local DB is recreated). |
 | 2026-12-12 | **Plan change (user request):** R17/D18 — several cars with per-car membership and single-use invite links. New tables `car_members`/`car_invites` (+ `cars.created_by`, `cars.archived_at`), invariants 20–25, car-scoped API routes with a 404-to-non-member rule and an expanded authorisation matrix, `/bilar` and `/inbjudan/<token>` screens, a car switcher on `/app` (cookie re-validated server-side), notifications addressed to a parking's car members, a new **phase 4** (cars/membership/invitations) with phases 5–9 renumbered, and Q11 resolved ("no retro logging before the open parking, not even by an admin"). `SCHEMA_VERSION` bumped to 3. |
+| 2026-12-13 | Phase 2 done: `deadlines.py` (`compute` → `Deadline` with state/instant/reason/kind/trigger plus sorted candidates, `warn_times` with the 07:00 floor and drop-not-clamp suppression), the §9.2 table as `DEADLINE_CASES` in `cli.py` with a `deadline-table` subcommand that needs no secrets, `test_deadlines.py` (13 table rows, month-end, both DST directions, three backdating cases, 200-case property test, AST check that the module never reads a clock), a test that parses §9.2 out of this file and diffs it against the engine, `pytest-cov` + `make cov`; 162 tests, `deadlines.py` at 100 % coverage. §9.2's case L corrected (§15). |
 
 ---
 

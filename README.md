@@ -4,7 +4,7 @@ En app för några bilar och människorna som delar dem: var står bilen, vem fl
 **när måste den flyttas** för att slippa bot? Man blir inbjuden till en bil och ser bara de bilar man
 tillhör.
 
-**Status: fas 1 klar** (geodata, databas, tester). Planen — beslut, research, faser — ligger i
+**Status: fas 2 klar** (geodata, databas, regelmotor, tester). Planen — beslut, research, faser — ligger i
 [`PLAN.md`](PLAN.md); den ursprungliga idén i [`design.md`](design.md); datakällor och egenheter i
 [`docs/DATA.md`](docs/DATA.md).
 
@@ -36,9 +36,11 @@ bakom befintlig nginx-proxy-manager (`bil.broknet.duckdns.org`).
 uv sync                      # Python 3.12 enligt .python-version
 cp .env.example .env         # fyll i SECRET_KEY — kommandot för att generera en finns i filen
 make check                   # lint + formatkontroll + tester (grinden före varje commit)
+make cov                     # samma tester med täckning per modul
 make run                     # http://127.0.0.1:8000
 make ingest                  # ladda Malmös öppna geodata (kräver nät)
 make near                    # visa reglerna kring en testkoordinat i GK-Z
+make deadlines               # skriv ut PLAN.md §9.2-tabellen ur regelmotorn (ingen databas, inga hemligheter)
 make status                  # vad som är inläst och när
 ```
 
@@ -53,6 +55,9 @@ genererar en. Testerna bygger sin egen `Settings` och rör aldrig repots `.env`.
   default, rad i `.env.example`, rad i default-testet (`tests/test_config.py`).
 - Tider i databasen är UTC (ISO 8601); regelmatchnings- och visningstider använder
   `settings.tz` (`Europe/Stockholm`).
+- `deadlines.compute()` är ren: `(parked_at, regeluppsättning, permit_max_days)` in, ett `Deadline`
+  ut, ingen klocka (ett test läser modulens AST för att bevisa det). Ett varsel vars tid redan passerat
+  **hoppas över**, flyttas aldrig framåt (invariant 18); statuskortet visar ändå en passerad deadline.
 - Användartexter är svenska. Kod, kommentarer, commits och dokumentation är engelska.
 - Schemat ligger i `src/carhelper/schema.sql` (fas 1) och appliceras vid start med
   `IF NOT EXISTS`. Redigera aldrig Pi:ns databas för hand annat än vid återställning.
