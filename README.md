@@ -4,9 +4,12 @@ En app för några bilar och människorna som delar dem: var står bilen, vem fl
 **när måste den flyttas** för att slippa bot? Man blir inbjuden till en bil och ser bara de bilar man
 tillhör.
 
-**Status: fas 7 klar** — appen gör sitt jobb: karta, loggning av parkering (GPS eller nål + tid), nedräkning
+**Live: <https://bil.broknet.duckdns.org>** (körs på Raspberry Pi:n, se [`docs/DEPLOY.md`](docs/DEPLOY.md)).
+
+**Status: fas 8 klar** — appen gör sitt jobb: karta, loggning av parkering (GPS eller nål + tid), nedräkning
 till senast lagliga tid, historik, de två påminnelserna (push + e-post, en gång, även efter omstart), en adminvy
-med datans hälsa, feedback och rättelse av felaktiga parkeringar. Den går att installera på hemskärmen.
+med datans hälsa, feedback och rättelse av felaktiga parkeringar. Den går att installera på hemskärmen och
+kör skarpt på Pi:n sedan 13 december 2026 (notiser aktiveras senare).
 Planen — beslut, research, faser — ligger i [`PLAN.md`](PLAN.md); den ursprungliga idén i [`design.md`](design.md);
 datakällor och egenheter i [`docs/DATA.md`](docs/DATA.md).
 
