@@ -68,9 +68,30 @@ COOKIE_SECURE=true                         # NPM terminates TLS; the app sees ht
 PUBLIC_BASE_URL=https://bil.broknet.duckdns.org
 ```
 
-Push and email are deliberately unset: the app starts, logs the channels as unavailable and
-the settings page says so. Adding them later is four variables (`VAPID_*` or `SMTP_*`) plus a
-restart — no code change.
+Push is deliberately unset (no VAPID keys): the app starts, logs the channel as unavailable
+and the settings page says so.
+
+E-mail goes through a free transactional relay (Brevo), because Proton offers SMTP only on
+paid plans (Bridge, or submission tokens for a custom domain):
+
+```ini
+SMTP_HOST=smtp-relay.brevo.com
+SMTP_PORT=587
+SMTP_USER=<the relay login, e.g. 1234567@smtp-brevo.com>   # NOT the account address
+SMTP_PASSWORD=<SMTP key from Brevo → SMTP & API → SMTP>
+SMTP_FROM=<an address verified as a sender in Brevo>
+SMTP_STARTTLS=true
+```
+
+Two traps worth knowing:
+
+- the **login** is the one shown on Brevo's SMTP tab (`…@smtp-brevo.com`), not the address you
+  signed up with; using the address returns `535 5.7.8 Authentication failed`;
+- the **From** must be a sender verified in Brevo, and it should not be an address on a domain
+  with a strict DMARC policy (`proton.me` is `p=quarantine`): Brevo's DKIM does not align with
+  it, so those mails tend to land in spam.
+
+Recipients are per account: `email` plus the `notify_email` switch on `/installningar`.
 
 ## First install
 
