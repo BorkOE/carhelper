@@ -4,9 +4,10 @@ En app för några bilar och människorna som delar dem: var står bilen, vem fl
 **när måste den flyttas** för att slippa bot? Man blir inbjuden till en bil och ser bara de bilar man
 tillhör.
 
-**Status: fas 5 klar** — appen gör sitt jobb: karta, loggning av parkering (GPS eller nål + tid), nedräkning
-till senast lagliga tid och historik. Planen — beslut, research, faser — ligger i [`PLAN.md`](PLAN.md); den
-ursprungliga idén i [`design.md`](design.md); datakällor och egenheter i [`docs/DATA.md`](docs/DATA.md).
+**Status: fas 6 klar** — appen gör sitt jobb: karta, loggning av parkering (GPS eller nål + tid), nedräkning
+till senast lagliga tid, historik och de två påminnelserna (push + e-post, en gång, även efter omstart).
+Planen — beslut, research, faser — ligger i [`PLAN.md`](PLAN.md); den ursprungliga idén i [`design.md`](design.md);
+datakällor och egenheter i [`docs/DATA.md`](docs/DATA.md).
 
 ## Kärnan
 
@@ -78,6 +79,12 @@ genererar en. Testerna bygger sin egen `Settings` och rör aldrig repots `.env`.
   väggklocka (08:00 på skylten), och att skicka UTC gör varje frist en timme fel. Samma gäller `geo.nearby(now=…)`.
 - Kortet i `/app` byggs av `parkings.describe()` (data), inte i mallen; mallen skriver bara ut fälten. Allt som
   syns i gränssnittet ska kunna testas utan webbläsare.
+- En påminnelse **claimas** (`notifications.claim`) innan den skickas, och claimet är ett enda `UPDATE … WHERE
+  sent_at IS NULL` — därför kan två workers eller en omstartad worker aldrig skicka samma varning två gånger.
+  Priset är medvetet: kraschar processen mellan claim och utskick tappas den varningen (den syns som
+  `pending` i `notification_deliveries`), för dubbelskick är värre.
+- Varningar som skulle ha gått före `logged_at` skapas aldrig (invariant 18); parkeringen får en
+  `warnings_skipped`-händelse i stället, så tystnaden går att förklara i efterhand.
 - JSON-fel är alltid `{"error": {"code": …, "message": "<svensk text>"}}` via `web.api_error()`; sidor renderas
   via `web.render()` så att användare, CSRF-token och version alltid finns i kontexten.
 - CSRF: formulär skickar `csrf_token` som dolt fält (handlern verifierar), `/api/*` skickar `X-CSRF-Token`.

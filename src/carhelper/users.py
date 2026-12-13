@@ -81,6 +81,8 @@ class User:
     is_admin: bool
     must_change_password: bool
     email: str | None = None
+    notify_push: bool = True
+    notify_email: bool = True
     disabled_at: str | None = None
     created_at: str | None = None
 
@@ -97,6 +99,8 @@ class User:
             is_admin=bool(row["is_admin"]),
             must_change_password=bool(row["must_change_password"]),
             email=row["email"],
+            notify_push=bool(row["notify_push"]),
+            notify_email=bool(row["notify_email"]),
             disabled_at=row["disabled_at"],
             created_at=row["created_at"],
         )
@@ -279,6 +283,29 @@ def set_admin(conn: sqlite3.Connection, user_id: int, is_admin: bool) -> User:
 def set_display_name(conn: sqlite3.Connection, user_id: int, display_name: str) -> User:
     name = check_display_name(display_name)
     cursor = conn.execute("UPDATE users SET display_name = ? WHERE id = ?", (name, user_id))
+    if cursor.rowcount != 1:
+        raise UnknownUser("Användaren finns inte.")
+    updated = get(conn, user_id)
+    assert updated is not None
+    return updated
+
+
+def set_contact(
+    conn: sqlite3.Connection,
+    user_id: int,
+    *,
+    email: str | None,
+    notify_push: bool,
+    notify_email: bool,
+) -> User:
+    """The settings page (§7.1): where we may reach this person, and on which channels."""
+    address = (email or "").strip()
+    if address and ("@" not in address or " " in address or len(address) > 254):
+        raise UserError("E-postadressen ser inte ut som en adress.")
+    cursor = conn.execute(
+        "UPDATE users SET email = ?, notify_push = ?, notify_email = ? WHERE id = ?",
+        (address or None, int(notify_push), int(notify_email), user_id),
+    )
     if cursor.rowcount != 1:
         raise UnknownUser("Användaren finns inte.")
     updated = get(conn, user_id)

@@ -7,6 +7,8 @@ request-context middleware so even a rejected request is logged with its request
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import sqlite3
 import time
@@ -18,13 +20,19 @@ from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    RedirectResponse,
+    Response,
+)
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Match
 
-from . import __version__, auth, garage
+from . import __version__, account, auth, garage, worker
 from .config import Settings
 from .db import connect, init_db
 from .security import (
@@ -111,9 +119,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "on" if resolved.worker_enabled else "off",
             removed,
         )
+        worker_task = (
+            asyncio.create_task(worker.run_forever(resolved)) if resolved.worker_enabled else None
+        )
         try:
             yield
         finally:
+            if worker_task is not None:
+                worker_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await worker_task
             log.info("stopping carhelper %s", __version__)
 
     app = FastAPI(
@@ -270,8 +285,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         return render(request, "error.html", status=500, message=message, status_code=500)
 
+    app.include_router(account.router)
     app.include_router(auth.router)
     app.include_router(garage.router)
+
+    @app.get("/sw.js", include_in_schema=False)
+    async def service_worker() -> Response:
+        """The service worker has to live at the root: its scope is its directory."""
+        return FileResponse(
+            STATIC_DIR / "sw.js",
+            media_type="text/javascript",
+            headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"},
+        )
 
     @app.get("/healthz", include_in_schema=False)
     async def healthz(request: Request) -> dict[str, object]:

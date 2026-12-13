@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% block title %}Inställningar – Vart fan är bilen?!{% endblock %}
+
+{% block content %}
+<h1>Inställningar</h1>
+
+{% if saved %}<p class="form-notice" role="status">Sparat.</p>{% endif %}
+{% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+
+<section class="panel">
+  <h2>Nå mig här</h2>
+  <form method="post" action="/installningar" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+    <label class="field">
+      <span>E-postadress</span>
+      <input type="email" name="email" autocomplete="email" inputmode="email"
+             value="{{ user.email or '' }}" placeholder="namn@exempel.se">
+      <small>Används bara till påminnelserna. Vi skickar inget annat.</small>
+    </label>
+
+    <label class="checkbox">
+      <input type="checkbox" name="notify_push" value="1" {% if user.notify_push %}checked{% endif %}>
+      <span>Notiser i telefonen</span>
+    </label>
+    <label class="checkbox">
+      <input type="checkbox" name="notify_email" value="1" {% if user.notify_email %}checked{% endif %}>
+      <span>Påminnelser via e-post</span>
+    </label>
+
+    <button type="submit" class="button">Spara</button>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>Notiser i telefonen</h2>
+
+  {% if not vapid_public_key %}
+    <p class="dimmed">Servern har inga push-nycklar konfigurerade, så notiser i telefonen går
+      inte att slå på ännu. E-post fungerar om adressen ovan är ifylld.</p>
+  {% else %}
+    <p id="push-state" class="dimmed" data-subscribed="false">Inte påslaget i den här webbläsaren.</p>
+    <div class="button-row">
+      <button type="button" class="button" id="push-enable" data-key="{{ vapid_public_key }}">
+        Slå på notiser
+      </button>
+      <button type="button" class="button button-secondary" id="push-disable" hidden>
+        Slå av i den här enheten
+      </button>
+      <button type="button" class="button button-secondary" id="push-test" data-channel="webpush">
+        Skicka testnotis
+      </button>
+    </div>
+    <p id="push-result" class="form-notice" role="status" hidden></p>
+
+    <details class="dimmed">
+      <summary>Så slår du på notiser på iPhone</summary>
+      <ol class="plain-list">
+        <li>Öppna sidan i Safari.</li>
+        <li>Tryck på dela-ikonen och välj <strong>Lägg till på hemskärmen</strong>.</li>
+        <li>Öppna appen från hemskärmen (inte från en flik) och tryck <strong>Slå på notiser</strong>.</li>
+      </ol>
+      <p>iOS kräver att appen är tillagd på hemskärmen — notiser i en vanlig flik fungerar inte.</p>
+    </details>
+  {% endif %}
+
+  <h3>Den här adressens prenumerationer</h3>
+  {% if subscriptions %}
+    <ul class="plain-list">
+      {% for sub in subscriptions %}
+        <li>
+          <span class="dimmed">{{ sub.ua or 'Okänd enhet' }}</span>
+          <span class="dimmed">· tillagd {{ sub.created_at[:10] }}</span>
+          {% if sub.last_ok_at %}<span class="dimmed">· senast ok {{ sub.last_ok_at[:16] | replace('T', ' ') }}</span>{% endif %}
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p class="dimmed">Inga enheter är påslagna ännu.</p>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>E-post</h2>
+  <p class="dimmed">
+    {% if user.email %}
+      Påminnelserna går till <strong>{{ user.email }}</strong> om rutan ovan är ikryssad.
+    {% else %}
+      Ingen adress ifylld — ingen e-post skickas.
+    {% endif %}
+  </p>
+  <div class="button-row">
+    <button type="button" class="button button-secondary" id="email-test" data-channel="email">
+      Skicka testnotis
+    </button>
+  </div>
+  <p id="email-result" class="form-notice" role="status" hidden></p>
+</section>
+
+<p class="dimmed"><a href="/byt-losenord">Byt lösenord</a></p>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/notify.js" defer></script>
+{% endblock %}

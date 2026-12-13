@@ -334,6 +334,11 @@ button.quiet {
   white-space: nowrap;
 }
 
+.tag-muted {
+  border-color: var(--border);
+  color: var(--muted);
+}
+
 .tag-ok {
   color: var(--ok);
 }
@@ -828,4 +833,44 @@ body.sheet-open {
 
 .history-late {
   color: var(--danger);
+}
+
+/* --- /installningar: notification settings (PLAN.md §7.1, phase 6) ----------------- */
+
+/* `button { display: inline-flex }` below beats the UA rule for [hidden], so a hidden
+   button stayed on screen. One line fixes every hidden element in the app. */
+[hidden] {
+  display: none !important;
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0 0 24px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.panel h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.panel h3 {
+  margin: 8px 0 0;
+  font-size: 15px;
+}
+
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.panel details summary {
+  cursor: pointer;
+  font-size: 14px;
 }

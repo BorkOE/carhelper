@@ -23,6 +23,10 @@ CREATE TABLE IF NOT EXISTS users (
   must_change_password INTEGER NOT NULL DEFAULT 0 CHECK (must_change_password IN (0, 1)),
   email                TEXT,
   whatsapp_phone       TEXT,
+  -- Per-channel opt-out (PLAN.md §7.1 settings page, phase 6). An address or a push
+  -- subscription alone is not consent to be woken up.
+  notify_push          INTEGER NOT NULL DEFAULT 1 CHECK (notify_push IN (0, 1)),
+  notify_email         INTEGER NOT NULL DEFAULT 1 CHECK (notify_email IN (0, 1)),
   created_at           TEXT NOT NULL,
   created_by           INTEGER REFERENCES users(id),
   disabled_at          TEXT

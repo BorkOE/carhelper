@@ -1,4 +1,4 @@
-.PHONY: sync check lint format test cov run ingest near deadlines status clean
+.PHONY: sync check lint format test cov run ingest near deadlines status worker clean
 
 sync:
 	uv sync
@@ -32,6 +32,10 @@ deadlines:
 
 status:
 	uv run python -m carhelper.cli status
+
+# One notification tick (the acceptance run); `make worker` without --once runs the loop.
+worker:
+	uv run python -m carhelper.worker --once
 
 clean:
 	rm -rf .pytest_cache .ruff_cache

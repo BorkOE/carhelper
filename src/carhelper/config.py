@@ -166,6 +166,8 @@ class Settings:
     smtp_password: str | None = None
     smtp_from: str | None = None
     smtp_starttls: bool = True
+    # Used only to write an absolute link into an email; empty means "link-less email".
+    public_base_url: str = ""
 
     @classmethod
     def load(
@@ -245,6 +247,7 @@ class Settings:
             smtp_password=_raw(env, "SMTP_PASSWORD"),
             smtp_from=_raw(env, "SMTP_FROM"),
             smtp_starttls=_bool(env, "SMTP_STARTTLS", True),
+            public_base_url=_text(env, "PUBLIC_BASE_URL", "") or "",
         )
         settings.validate()
         return settings

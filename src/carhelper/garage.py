@@ -22,7 +22,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from . import cars, geo, invites, members, parkings, sv
+from . import cars, geo, invites, members, notifications, parkings, sv
 from .config import Settings
 from .db import connect
 from .users import User
@@ -699,6 +699,7 @@ async def history_page(request: Request) -> Any:
     with closing(connect(settings)) as conn:
         car = cars.selected(conn, user.id, request.cookies.get(CAR_COOKIE))
         rows = parkings.history(conn, car.id, limit=100) if car else []
+        missed = notifications.missed(conn, [row["id"] for row in rows]) if rows else set()
 
     entries = []
     for row in rows:
@@ -722,6 +723,7 @@ async def history_page(request: Request) -> Any:
                 "duration": sv.age_in_words(duration_hours),
                 "open": row["ended_at"] is None,
                 "late": bool(deadline) and deadline < (ended or now),
+                "missed": row["id"] in missed,
             }
         )
     return render(request, "history.html", user=user, car=car, entries=entries)

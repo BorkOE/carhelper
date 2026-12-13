@@ -831,21 +831,23 @@ carhelper/
 │   ├── invites.py             # single-use invite tokens (hash only), accept rules
 │   ├── garage.py              # car/member/invite pages + API (router)
 │   ├── web.py                 # route classification, render(), car authorisation
-│   ├── parkings.py            # logging, ending, history, the §9.4 card
+│   ├── parkings.py            # logging, ending, history, the §9.4 card, recompute
+│   ├── notifications.py       # scheduling, claim, fan-out (§9.6)
+│   ├── account.py             # /installningar + push subscribe + test send
 │   ├── feedback.py
 │   ├── geo.py                 # projection, point-segment, candidate + bbox queries
 │   ├── rules.py               # area-code normaliser, rule matching, next-ban
 │   ├── deadlines.py           # pure deadline engine (§9.1)
 │   ├── sv.py                  # Swedish dates, countdowns, "om 15 tim"
 │   ├── ingest.py              # download → validate → atomic load → meta
-│   ├── worker.py              # tick loop (§9.6), ingest scheduling
+│   ├── worker.py              # tick loop (§9.6), geodata refresh + recompute
 │   ├── cli.py                 # create-admin, create-car, ingest, worker, deadline-table
-│   ├── notify/{__init__,webpush,email,whatsapp}.py
+│   ├── notify/{__init__,messages,webpush,email}.py   # whatsapp is phase 9
 │   ├── templates/             # base, login, app, history, settings, feedback, admin/*
-│   └── static/                # app.js, map.js, geolocate.js, style.css, leaflet/ (1.9.4, BSD-2), icons, manifest, sw.js
+│   └── static/                # app.js, map.js, geolocate.js, notify.js, sw.js, style.css, leaflet/ (1.9.4, BSD-2), icons
 ├── tests/
 │   ├── fixtures/mini_miljo.geojson, mini_parkavg.geojson, area_codes.json
-│   └── test_{deadlines,rules,geo,ingest,auth,api,cars,parkings,notify}.py
+│   └── test_{deadlines,rules,geo,ingest,auth,api,cars,parkings,notifications}.py
 ├── tools/build_fixtures.py    # regenerates the committed mini fixtures (never in CI)
 └── docs/DATA.md               # dataset facts, quirks, refresh + licence notes
 ```
@@ -869,7 +871,7 @@ Status table (update on every commit that completes a phase):
 | 3 | Auth, users, admin bootstrap | **done** |
 | 4 | Cars, membership, invitations | **done** |
 | 5 | Parking log flow + map UI | **done** |
-| 6 | Notifications + worker | todo |
+| 6 | Notifications + worker | **done** |
 | 7 | Feedback, admin dashboard, PWA polish | todo |
 | 8 | Deploy to Pi + proxy + backups | todo |
 | 9 | Optional extensions (WhatsApp, payments, labels) | todo |
@@ -1058,22 +1060,33 @@ renders correctly at 360 px and the deadline is visible without scrolling at 390
 
 **Goal:** the two warnings actually arrive, exactly once, even across restarts.
 
-- [ ] `worker.py`: asyncio loop (60 s tick) started in the app lifespan under `WORKER_ENABLED=1`; one-shot
-      `--once` mode with an injectable `--now` for tests.
-- [ ] `notify/webpush.py` (pywebpush, VAPID, prune 404/410 subscriptions) and `notify/email.py` (stdlib
+**Status: done (2026-12-13).** Exercised end to end against a real ingest, a throwaway SMTP server and a fake push
+service on localhost: one tick at the chill's instant claimed exactly one reminder and produced one encrypted
+`aes128gcm` POST (282 bytes, VAPID `Authorization`) **and** one email carrying §7.5's wording; the identical second
+run claimed and sent nothing; ending the parking cancelled the critical reminder so it never fired. 22/22 scripted
+checks, 362 tests. `notifications.py` 96 %, `account.py` 94 %, `notify/*` 85–96 %, `worker.py` 78 % (the loop
+itself is the untested part — the tick it calls is covered). A real iPhone receiving the push
+is phase 8's acceptance — everything up to and including the encrypted request leaving this machine is verified
+here.
+
+- [x] `worker.py`: asyncio loop (60 s tick) started in the app lifespan under `WORKER_ENABLED=1`; one-shot
+      `--once` mode with an injectable `--now` for tests. The loop also refreshes the geodata when it is older
+      than `INGEST_REFRESH_HOURS` and recomputes open parkings (`--once --ingest` for the same by hand).
+- [x] `notify/webpush.py` (pywebpush, VAPID, prune 404/410 subscriptions) and `notify/email.py` (stdlib
       `smtplib` + `email.message`, STARTTLS, per-recipient failure isolation).
-- [ ] Notification row creation on parking/ingest/permit change (§9.6) — including skipping any `due_at <=
+- [x] Notification row creation on parking/ingest/permit change (§9.6) — including skipping any `due_at <=
       logged_at` and writing the `warnings_skipped` event — plus claiming and deliveries to the members of the
       parking's car (invariant 24), cancel on end, expire after deadline + 6 h.
-- [ ] Settings page: per-channel toggles, "Skicka testnotis", iOS install instructions, subscription list with
+- [x] Settings page: per-channel toggles, "Skicka testnotis", iOS install instructions, subscription list with
       last-success timestamps.
-- [ ] `static/sw.js` handling `push` + `notificationclick` (focus/open `/app`).
-- [ ] Tests: table of due/undue cases against a fixed clock; double-claim race (two threads, one send);
+- [x] `static/sw.js` handling `push` + `notificationclick` (focus/open `/app`).
+- [x] Tests: table of due/undue cases against a fixed clock; double-claim race (two threads, one send);
       restart catch-up; a failed email does not block push; ending a parking cancels the rows.
 
 **Acceptance:** `uv run python -m carhelper.worker --once --now "2026-12-12T18:01:00+01:00"` sends exactly one
 chill push, and a second identical run sends nothing; a real iPhone (PWA installed) receives both warnings with
-the copy from §7.5; an email arrives for the same events.
+the copy from §7.5; an email arrives for the same events. *(Run here with `--now` at the chill instant computed
+for the test car — `2026-12-19T18:00` — because the default car carries a 7-day permit. Same code path.)*
 
 ### Phase 7 — Feedback, admin dashboard, PWA polish
 
@@ -1224,6 +1237,14 @@ still fire exactly once; `dataset_meta.fetched_at` advances within 24 h without 
 | 2026-12-13 | 5 | No committed Playwright suite; the smoke ran through the browser harness (real Chrome + CDP geolocation) | A Playwright suite means ~150 MB of browser binaries in a project with no other JS tooling, and the plan already says "local only, not in the Pi image". The same flow and the exact deadlines were verified live; if regressions in `app.js` become a pattern, phase 7 can add the suite | Noted in the phase-5 task and here |
 | 2026-12-13 | 5 | `MAP_TILE_URL`/`MAP_ATTRIBUTION` are settings (Q7), Leaflet 1.9.4 vendored under `static/leaflet/` with its BSD-2 licence | Q7's default is OSM's public tiles with attribution; making it configurable means a tile cache later is a `.env` change | §9.1, `.env.example` |
 | 2026-12-13 | 5 | `/app`, `/historik` and the parking routes live in `garage.py` (moved out of `auth.py`) | The car screen is the car domain's screen; `auth.py` keeps identity. One router per domain keeps the factory thin | §11 |
+| 2026-12-13 | 6 | `users` gained `notify_push`/`notify_email`, defaults `1` (schema v4) | An address or a subscription is not consent to be woken up, and "I read it in the app, stop emailing me" has nowhere else to live. Default on keeps invite-to-notification zero-step for a new member | `schema.sql`, `users.set_contact`, `/installningar` |
+| 2026-12-13 | 6 | A recompute **retimes** pending reminders in both directions, not only earlier as §9.5 says | A warning that says "flytta senast i morgon 08:00" about a deadline that a data refresh pushed a week out is worse than silence; the reminder is rebuilt from the new deadline and the user sees the truth. Rows already sent/cancelled/expired are never touched | `notifications.sync_for_parking(retime=True)` from `parkings.recompute_open` |
+| 2026-12-13 | 6 | `sent_at` is the *claim*, written before the send (§9.6) | At-most-once is the property we can actually guarantee, and double-sending a "flytta bilen" is a trust bug in a two-person app. The cost — a crash between claim and send loses that one reminder — is accepted and visible in `notification_deliveries.status='pending'` | `notifications.claim`, `worker.tick` |
+| 2026-12-13 | 6 | The worker refreshes the geodata only when a dataset *exists and is stale* | A never-ingested database is a broken install, not a reason for the app to fetch the internet on boot; `make ingest` and (phase 7) the admin button own that. Also keeps the test suite off the network | `worker.refresh_geodata`, `WORKER_ENABLED=false` in `tests/conftest.py` |
+| 2026-12-13 | 6 | `POST /api/notifications/test` sends inline and answers 409/502/202 | A test button that says "queued" and then fails invisibly is worse than no button; the three statuses are the three real outcomes and the page prints the message | `account.test_notification` |
+| 2026-12-13 | 6 | The push payload carries `{title, body, url, tag}` and `sw.js` only handles `push`+`notificationclick` (no offline cache) | A cached app shell would show a deadline that may already be stale — the one number that must always be the server's. The manifest and any caching are phase 7 | `static/sw.js` |
+| 2026-12-13 | 6 | `[hidden] { display: none !important }` in `style.css` | `button { display: inline-flex }` beat the UA rule, so a hidden button stayed on screen (caught in the 390×844 check) | `style.css` |
+| 2026-12-13 | 6 | `notify/messages.py` takes scalars, not a `Parking` | `parkings.py` imports it for the card's reason labels; a dataclass there would have made the import cycle real | §11 |
 
 ---
 
@@ -1240,6 +1261,7 @@ still fire exactly once; `dataset_meta.fetched_at` advances within 24 h without 
 | 2026-12-13 | Phase 3 done: `security.py` (scrypt n=2¹⁵ with the `maxmem` the parameters need, `scrypt$n$r$p$salt$hash` storage, SHA-256 session tokens, CSRF double submit, one-time passwords, timing-equalised failed logins), `users.py` (create/disable/admin/reset with a last-admin guard, username and password rules, the `login_attempts` lockout), `auth.py` router (login, logout, `/byt-losenord`, forced change, `/app` shell, `/admin` + `/admin/anvandare`, the admin JSON API), `web.py` (route classification the tests police, `render()`, `api_error()`), the guard middleware (`request.state.user`, admin gate, 302/401/403, CSRF for `/api`, forced password change), `cli.py create-admin` (env/stdin, `--force`, creates the schema), `login.html`/`app.html`/`password.html`/`admin*.html` + form/table CSS, `index.html` removed; 233 tests, `security.py` 98 %. |
 | 2026-12-13 | Phase 4 done: `cars.py` (create with the owner row in one transaction, list, update/archive, the `car` cookie resolved against membership), `members.py` (add/resurrect, revoke with the last-owner guard, `promote_owner` + `transfer_owner`), `invites.py` (32-byte token, hash-only storage, 14-day expiry, idempotent accept, 410/409 rules, owner-invites transfer), `garage.py` (pages `/bilar`, `/bilar/<id>`, `/inbjudan/<token>` with server-rendered forms **and** §10's JSON routes, plus `POST /api/cars/{id}/owner`), `db.transaction()` helper, `web.car_for_member`/`car_for_owner` (404/403 per invariant 20), `/inbjudan` added to the protected prefixes, `cli.py create-car`, three templates, 284 tests; verified over real HTTP 18/18 and at 390 × 844. |
 | 2026-12-13 | Phase 5 done: `parkings.py` (rule-set selection with confirmed/conservative confidence, permit detection per car, deadline + `parking_rules` snapshot + `events` in one transaction, supersede-at-the-new-time, end/history, the §9.4 card as data), `geo.miljo_in_bbox`, `sv.py` (Swedish dates/countdowns), `garage.py` gained `/app`, `/app/avsluta`, `/historik`, `rules/nearby`, `rules/geojson`, `POST .../parkings`, `POST /api/parkings/{id}/end`, `.../history`, and a `state` that now carries deadline + rules + card; Leaflet 1.9.4 vendored, `map.js`/`geolocate.js`/`app.js`, the logging sheet with both paths, the status card, history page, map settings; 327 tests. Two live-run findings fixed (UTC→local deadline, pin fallback). |
+| 2026-12-13 | Phase 6 done: `notifications.py` (schedule with the `logged_at` filter and the `warnings_skipped` event, claim, fan-out per member and channel, expire, cancel), `notify/{__init__,messages,webpush,email}.py`, `worker.py` (tick, geodata refresh + recompute, loop, `--once/--now/--ingest/--json`), `parkings.recompute_open`, `users.notify_*` + `set_contact`, `account.py` (`/installningar`, push subscribe/unsubscribe, test send), `templates/settings.html`, `static/notify.js`, `static/sw.js` at `/sw.js`, the `missad påminnelse` chip in history, `[hidden]` fix; 362 tests. Live: 22/22 with a real SMTP server and a local push endpoint (encrypted POST received). |
 
 ---
 

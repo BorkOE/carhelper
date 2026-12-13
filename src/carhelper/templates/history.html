@@ -38,6 +38,7 @@
             {% if entry.open %}<span class="tag tag-ok">öppen</span>{% endif %}
             {% if entry.retro %}<span class="tag">i efterhand</span>{% endif %}
             {% if entry.pinned %}<span class="tag">nål</span>{% endif %}
+            {% if entry.missed %}<span class="tag tag-muted">missad påminnelse</span>{% endif %}
           </div>
           <p class="history-meta">
             {{ entry.author }} · {{ entry.duration }}

@@ -21,12 +21,13 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from . import geo, sv
+from . import cars, geo, notifications, sv
 from .cars import Car
 from .config import Settings
 from .db import parse_iso, transaction, utc_iso
 from .deadlines import KIND_MILJO, DeadlineState, compute
-from .rules import Ban, ban_active, ordinal_sv, parse_bans_from_text
+from .notify.messages import reason_label
+from .rules import Ban, ban_active, parse_bans_from_text
 
 log = logging.getLogger("carhelper.parkings")
 
@@ -362,6 +363,7 @@ def log_parking(
                 parking_id=previous.id,
                 detail=f"stängd {utc_iso(parked_at)}",
             )
+            notifications.cancel_for_parking(conn, previous.id, now=parked_at)
 
         cursor = conn.execute(
             "INSERT INTO parkings (car_id, lat, lon, accuracy_m, position_source, time_source,"
@@ -421,6 +423,17 @@ def log_parking(
             parking_id=int(parking_id),
             detail=f"{position_source}/{utc_iso(parked_at)}",
         )
+        # §9.6: the reminders are part of logging, in the same transaction — a parking
+        # without its warnings is a deadline nobody hears about.
+        notifications.sync_for_parking(
+            conn,
+            parking_id=int(parking_id),
+            car_id=car.id,
+            deadline=deadline,
+            logged_at=logged_at,
+            now=logged_at,
+            settings=settings,
+        )
 
     parked = get(conn, int(parking_id))
     assert parked is not None
@@ -443,7 +456,7 @@ def end_parking(
     reason: str,
     now: datetime,
 ) -> Parking:
-    """Close a parking (``moved`` or ``wrong``). Cancelling its warnings is phase 6's job."""
+    """Close a parking (``moved`` or ``wrong``) and cancel whatever has not been sent."""
     if reason not in {END_MOVED, END_WRONG}:
         raise ParkingError("Anledningen måste vara 'moved' eller 'wrong'.")
     parking = get(conn, parking_id)
@@ -465,6 +478,7 @@ def end_parking(
             parking_id=parking_id,
             detail=reason,
         )
+        notifications.cancel_for_parking(conn, parking_id, now=now)
     ended = get(conn, parking_id)
     assert ended is not None
     return ended
@@ -500,6 +514,92 @@ def last_event(conn: sqlite3.Connection, car_id: int) -> sqlite3.Row | None:
     ).fetchone()
 
 
+# --- recompute after a data refresh (§9.5) -------------------------------------------
+
+
+@dataclass(frozen=True)
+class RecomputeReport:
+    checked: int = 0
+    changed: int = 0
+
+
+def _snapshot_bans(conn: sqlite3.Connection, parking_id: int) -> tuple[Ban, ...]:
+    """The bans of the snapshot's rules **as the dataset has them now**.
+
+    The snapshot fixes *which* rules applied (D5); a refresh may change what those rules
+    say. A gid that has disappeared from the dataset no longer bans anything — that is
+    exactly the update the user wants to hear about.
+    """
+    rows = conn.execute(
+        "SELECT DISTINCT m.day, m.start_hour, m.end_hour FROM parking_rules r"
+        " JOIN miljo_rules m ON m.gid = r.rule_gid"
+        " WHERE r.parking_id = ? AND r.kind = 'miljo'",
+        (parking_id,),
+    ).fetchall()
+    return tuple(Ban(row["day"], row["start_hour"], row["end_hour"]) for row in rows)
+
+
+def recompute_open(
+    conn: sqlite3.Connection, *, settings: Settings, now: datetime
+) -> RecomputeReport:
+    """Re-derive every open parking's deadline and move its pending reminders with it."""
+    checked = changed = 0
+    for row in conn.execute("SELECT * FROM parkings WHERE ended_at IS NULL ORDER BY id").fetchall():
+        parking = Parking.from_row(row)
+        car = cars.get(conn, parking.car_id)
+        if car is None:  # pragma: no cover - FK
+            continue
+        checked += 1
+        permit_days = car.permit_max_days if parking.in_permit_area else 0
+        deadline = compute(
+            parking.parked.astimezone(settings.tz),
+            _snapshot_bans(conn, parking.id),
+            permit_days,
+        )
+        new_at = utc_iso(deadline.at) if deadline.at is not None else None
+        if new_at == parking.deadline_at and str(deadline.state) == parking.deadline_state:
+            continue
+
+        with transaction(conn):
+            conn.execute(
+                "UPDATE parkings SET deadline_at = ?, deadline_state = ?, deadline_reason = ?,"
+                " deadline_confidence = ?, deadline_computed_at = ? WHERE id = ?",
+                (
+                    new_at,
+                    str(deadline.state),
+                    deadline.reason,
+                    parking.deadline_confidence,
+                    utc_iso(now),
+                    parking.id,
+                ),
+            )
+            notifications.sync_for_parking(
+                conn,
+                parking_id=parking.id,
+                car_id=car.id,
+                deadline=deadline,
+                logged_at=parking.logged,
+                now=now,
+                settings=settings,
+                announce_skips=False,
+                retime=True,
+            )
+            _event(
+                conn,
+                kind="deadline_recomputed",
+                now=now,
+                user_id=None,
+                car_id=car.id,
+                parking_id=parking.id,
+                detail=f"{parking.deadline_at} -> {new_at}",
+            )
+        changed += 1
+        log.info(
+            "parking %s: deadline recomputed %s -> %s", parking.id, parking.deadline_at, new_at
+        )
+    return RecomputeReport(checked=checked, changed=changed)
+
+
 # --- the status card (§9.4) ---------------------------------------------------------
 
 
@@ -533,8 +633,7 @@ def _detail(parking: Parking, rules: list[RuleRow]) -> str:
         ]
         return f"{chip} · {min(distances):.0f} m" if distances else chip
     if reason.startswith("ban active (day "):
-        day = reason[len("ban active (day ") :].rstrip(")")
-        return f"Miljöparkering {ordinal_sv(int(day))} i månaden"
+        return reason_label(reason)
     return reason
 
 

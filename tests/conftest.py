@@ -44,6 +44,9 @@ def build_settings(tmp_path: Path, **overrides: str) -> Settings:
         # httpx (like a browser) will not send a Secure cookie over http, and TestClient
         # speaks plain http. Production keeps the setting on; a test asserts that default.
         "COOKIE_SECURE": "false",
+        # No background ticker in the suite: the worker has its own tests with a fake clock,
+        # and a live loop here would race every assertion about what was sent.
+        "WORKER_ENABLED": "false",
     }
     env.update(overrides)
     return Settings.load(env=env, dotenv_path=tmp_path / "absent.env")
