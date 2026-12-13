@@ -461,6 +461,9 @@ input:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  /* Reserve the height of the sticky action bar, or the last of the card/map sits under it:
+     the bar is 3 rows tall (links + two buttons) on a phone. */
+  padding-bottom: 168px;
 }
 
 .screen-head {
@@ -761,8 +764,11 @@ body.map-fullscreen-open {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 0 6px;
-  background: linear-gradient(to top, var(--bg) 70%, transparent);
+  padding: 10px 0 calc(8px + env(safe-area-inset-bottom));
+  /* Opaque, not a fade: three rows of controls over a translucent gradient let the status
+     card's own text bleed through the buttons. */
+  background: var(--bg);
+  box-shadow: 0 -10px 20px -14px rgba(0, 0, 0, 0.35);
 }
 
 .actions-links {
