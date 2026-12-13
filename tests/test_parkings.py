@@ -786,7 +786,9 @@ def test_app_page_renders_the_card_and_the_map(
     body = page.text
     assert "Flytta senast" in body
     assert 'id="map"' in body
-    assert "Bilen har flyttats" in body
+    # no "Bilen har flyttats" control: removed at the user's request (todo.md); logging a new
+    # parking closes the previous one, and the route itself still exists for the API path
+    assert "Bilen har flyttats" not in body
     assert "leaflet.js" in body
     assert "Historik" in body
 

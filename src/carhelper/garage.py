@@ -678,7 +678,12 @@ async def app_page(request: Request, loggad: str | None = None) -> Any:
 
 @router.post("/app/avsluta")
 async def end_parking_page(request: Request) -> Any:
-    """The "Bilen har flyttats" button: end without logging a new position."""
+    """End the open parking without logging a new position.
+
+    Has no button on ``/app`` any more — the user asked for the "Bilen har flyttats" control
+    to go (todo.md) — but the route stays as the server-side action a future control or a
+    script can post to, and the tests exercise it.
+    """
     user = current_user(request)
     form = await request.form()
     require_form_csrf(request, form.get("csrf_token"))

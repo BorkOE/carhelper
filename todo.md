@@ -4,6 +4,9 @@
 
 ## Done
 
+- **"Bilen har flyttats" borttagen** (2026-12-13): knappen på /app är borta. Att logga en ny
+  parkering stänger den förra automatiskt, och rutten `/app/avsluta` finns kvar för API-vägen.
+
 - **Manuell pin-loggning** (2026-12-13): två knappar under kartan — "Parkera här och nu (GPS)"
   och "Placera pin (manuell loggning)". Pin-knappen scrollar kartan till toppen, visar
   "Tryck på kartan för att placera pin" och armerar ett tryck; nästa tryck sätter nålen och

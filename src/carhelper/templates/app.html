@@ -107,13 +107,6 @@
 
   <div class="screen-actions">
     <div class="actions-links">
-      {% if parking %}
-        <form method="post" action="/app/avsluta" class="inline"
-              onsubmit="return confirm('Avsluta parkeringen? Positionen blir okänd.')">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <button type="submit" class="quiet">Bilen har flyttats</button>
-        </form>
-      {% endif %}
       <a class="quiet" href="/historik">Historik</a>
       <a class="quiet" href="/bilar/{{ car.id }}">Inställningar</a>
     </div>
