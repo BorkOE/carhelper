@@ -433,3 +433,399 @@ input:focus-visible {
   background: var(--surface-sunken);
   color: var(--text);
 }
+
+/* --- /app: status card, map, sheet (PLAN.md §7.3–§7.4) ---------------------------- */
+
+.app-screen {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.screen-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.screen-head .display {
+  font-size: clamp(28px, 9vw, 40px);
+}
+
+.car-switcher {
+  display: flex;
+  gap: 6px;
+  max-width: 46vw;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.pill {
+  padding: 6px 12px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--surface-sunken);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.pill-active {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.pill-plus {
+  padding: 6px 11px;
+}
+
+.status {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-left: 6px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.status-ok {
+  border-left-color: var(--ok);
+}
+
+.status-warn {
+  border-left-color: #d9a300;
+}
+
+.status-danger {
+  border-left-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 7%, var(--surface));
+}
+
+.status-muted {
+  border-left-color: var(--border);
+}
+
+.status-headline {
+  margin: 0;
+  font-size: clamp(19px, 5.6vw, 25px);
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  line-height: 1.15;
+}
+
+.status-danger .status-headline {
+  color: var(--danger);
+}
+
+.status-countdown {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.status-detail {
+  margin: 0;
+  font-size: 14px;
+}
+
+.status-meta {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chips li {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-sunken);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.notice {
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+}
+
+.notice-warn {
+  background: color-mix(in srgb, #d9a300 16%, transparent);
+  color: #8a6a00;
+}
+
+@media (prefers-color-scheme: dark) {
+  .notice-warn {
+    color: #e6c34a;
+  }
+}
+
+.toast {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.toast-ok {
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+  color: var(--ok);
+}
+
+.toast-warn {
+  background: color-mix(in srgb, #d9a300 14%, transparent);
+  color: #8a6a00;
+}
+
+.toast-danger {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  color: var(--danger);
+}
+
+.toast-muted {
+  background: var(--surface-sunken);
+  color: var(--muted);
+}
+
+.map {
+  height: max(250px, 40vh);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--surface-sunken);
+}
+
+.leaflet-container {
+  font: inherit;
+  background: var(--surface-sunken);
+}
+
+.leaflet-popup-content {
+  margin: 10px 12px;
+  font-size: 13px;
+}
+
+.map-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.legend .dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin: 0 4px 0 8px;
+  border-radius: 2px;
+  vertical-align: middle;
+}
+
+.legend .dot:first-child {
+  margin-left: 0;
+}
+
+.dot-08 {
+  background: #2f8f4e;
+}
+
+.dot-12 {
+  background: #2b6cb0;
+}
+
+.dot-18 {
+  background: #b3261e;
+}
+
+.screen-actions {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0 6px;
+  background: linear-gradient(to top, var(--bg) 70%, transparent);
+}
+
+.screen-actions .button.primary {
+  flex: 1 1 100%;
+}
+
+/* The logging sheet */
+
+.sheet {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: flex-end;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.sheet[hidden] {
+  display: none;
+}
+
+.sheet-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  max-width: 640px;
+  max-height: 92dvh;
+  margin: 0 auto;
+  padding: 20px 18px calc(20px + env(safe-area-inset-bottom));
+  overflow-y: auto;
+  border-radius: 20px 20px 0 0;
+  background: var(--surface);
+}
+
+.sheet-step {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sheet-step[hidden] {
+  display: none;
+}
+
+.sheet-step h2 {
+  margin: 0;
+  font-size: 20px;
+  letter-spacing: -0.01em;
+}
+
+.sheet-close {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: var(--tap);
+  height: var(--tap);
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 26px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.kerb-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.kerb-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: var(--tap);
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.kerb-option input {
+  margin-top: 3px;
+  accent-color: var(--accent);
+  width: 20px;
+  height: 20px;
+}
+
+.kerb-option:has(input:checked) {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.kerb-unsure {
+  background: none;
+  border-style: dashed;
+}
+
+.chips-buttons {
+  gap: 8px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+body.sheet-open {
+  overflow: hidden;
+}
+
+/* History */
+
+.history {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.history-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.history-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.history-meta,
+.history-deadline {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.history-late {
+  color: var(--danger);
+}

@@ -149,6 +149,12 @@ class Settings:
     gps_min_samples: int = 3
     gps_max_accuracy_m: float = 40.0
     ingest_refresh_hours: int = 24
+    # The map basemap (Q7): OpenStreetMap's public tiles by default, with attribution
+    # rendered by Leaflet. A private tile cache is a config change, not a code change.
+    map_tile_url: str = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+    map_attribution: str = (
+        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+    )
 
     # Notification channels (optional until phase 5)
     vapid_public_key: str | None = None
@@ -220,6 +226,16 @@ class Settings:
             gps_min_samples=_int(env, "GPS_MIN_SAMPLES", 3),
             gps_max_accuracy_m=_float(env, "GPS_MAX_ACCURACY_M", 40.0),
             ingest_refresh_hours=_int(env, "INGEST_REFRESH_HOURS", 24),
+            map_tile_url=_text(
+                env, "MAP_TILE_URL", "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+            )
+            or "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+            map_attribution=_text(
+                env,
+                "MAP_ATTRIBUTION",
+                '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+            )
+            or '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
             vapid_public_key=_raw(env, "VAPID_PUBLIC_KEY"),
             vapid_private_key=_raw(env, "VAPID_PRIVATE_KEY"),
             vapid_subject=_raw(env, "VAPID_SUBJECT"),

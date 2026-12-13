@@ -4,9 +4,9 @@ En app för några bilar och människorna som delar dem: var står bilen, vem fl
 **när måste den flyttas** för att slippa bot? Man blir inbjuden till en bil och ser bara de bilar man
 tillhör.
 
-**Status: fas 4 klar** (geodata, regelmotor, inloggning, bilar med medlemmar och inbjudningar). Planen — beslut,
-research, faser — ligger i [`PLAN.md`](PLAN.md); den ursprungliga idén i [`design.md`](design.md); datakällor och
-egenheter i [`docs/DATA.md`](docs/DATA.md).
+**Status: fas 5 klar** — appen gör sitt jobb: karta, loggning av parkering (GPS eller nål + tid), nedräkning
+till senast lagliga tid och historik. Planen — beslut, research, faser — ligger i [`PLAN.md`](PLAN.md); den
+ursprungliga idén i [`design.md`](design.md); datakällor och egenheter i [`docs/DATA.md`](docs/DATA.md).
 
 ## Kärnan
 
@@ -74,6 +74,10 @@ genererar en. Testerna bygger sin egen `Settings` och rör aldrig repots `.env`.
   (404 för främling, 403 för medlem, admin släpps igenom). Ingen handler får räkna ut det själv.
 - Flerstegsinvariants (ägarskap, inbjudningar, stängning av föregående parkering) skrivs i `db.transaction()` —
   anslutningen är i autocommit, så två satser är bara atomiska inuti den.
+- **Tidszon:** lagra alltid UTC (`utc_iso`), men ge regelmotorn **lokal** tid — `deadlines.compute()` jämför
+  väggklocka (08:00 på skylten), och att skicka UTC gör varje frist en timme fel. Samma gäller `geo.nearby(now=…)`.
+- Kortet i `/app` byggs av `parkings.describe()` (data), inte i mallen; mallen skriver bara ut fälten. Allt som
+  syns i gränssnittet ska kunna testas utan webbläsare.
 - JSON-fel är alltid `{"error": {"code": …, "message": "<svensk text>"}}` via `web.api_error()`; sidor renderas
   via `web.render()` så att användare, CSRF-token och version alltid finns i kontexten.
 - CSRF: formulär skickar `csrf_token` som dolt fält (handlern verifierar), `/api/*` skickar `X-CSRF-Token`.

@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+
+{% block title %}Historik · Vart fan är bilen?!{% endblock %}
+
+{% block masthead_tools %}
+<form method="post" action="/logga-ut" class="inline">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <button type="submit" class="quiet">Logga ut</button>
+</form>
+{% endblock %}
+
+{% block content %}
+<section class="stack">
+  <p class="eyebrow"><a href="/app">Bilen</a> · historik</p>
+  <h1 class="display">Historik</h1>
+
+  {% if not car %}
+    <div class="card">
+      <p>Du har ingen bil än.</p>
+      <a class="button" href="/bilar">Till bilarna</a>
+    </div>
+  {% elif not entries %}
+    <div class="card">
+      <p class="badge">Tomt än</p>
+      <p>Inga parkeringar loggade för {{ car.name }}. Första gången du parkerar dyker den upp här.</p>
+    </div>
+  {% else %}
+    <div class="card">
+      <p class="badge">{{ car.name }}</p>
+      <p class="muted">Nyast först. Tider i Europe/Stockholm.</p>
+    </div>
+
+    <ol class="history">
+      {% for entry in entries %}
+        <li class="history-item">
+          <div class="history-head">
+            <strong>{{ entry.parked }}</strong>
+            {% if entry.open %}<span class="tag tag-ok">öppen</span>{% endif %}
+            {% if entry.retro %}<span class="tag">i efterhand</span>{% endif %}
+            {% if entry.pinned %}<span class="tag">nål</span>{% endif %}
+          </div>
+          <p class="history-meta">
+            {{ entry.author }} · {{ entry.duration }}
+            {% if entry.ended_reason == "superseded" %} · ersatt av nästa parkering
+            {% elif entry.ended_reason == "moved" %} · flyttad
+            {% elif entry.ended_reason == "wrong" %} · felaktig
+            {% endif %}
+          </p>
+          <p class="history-deadline{% if entry.late %} history-late{% endif %}">
+            {% if entry.state == "ILLEGAL_NOW" %}
+              P-förbud gällde vid loggning
+            {% elif entry.deadline %}
+              Senast {{ entry.deadline }}
+            {% else %}
+              Ingen känd gräns
+            {% endif %}
+            {% if entry.late and not entry.open %}<span class="tag tag-danger">över tiden</span>{% endif %}
+          </p>
+        </li>
+      {% endfor %}
+    </ol>
+  {% endif %}
+</section>
+{% endblock %}

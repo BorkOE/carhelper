@@ -14,7 +14,6 @@ Every failure the user can cause comes back as Swedish text: a sentence on a pag
 from __future__ import annotations
 
 import logging
-from contextlib import closing
 from datetime import UTC, datetime
 from typing import Any
 
@@ -22,10 +21,9 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import cars, users
+from . import users
 from .config import Settings
 from .db import connect
-from .garage import CAR_COOKIE
 from .security import (
     SESSION_COOKIE,
     Session,
@@ -193,16 +191,6 @@ async def logout(request: Request) -> Any:
 
 
 # --- the authenticated shell --------------------------------------------------------
-
-
-@router.get("/app")
-async def app_page(request: Request) -> Any:
-    user = current_user(request)
-    with closing(connect(_settings(request))) as conn:
-        summaries = cars.list_for_user(conn, user.id)
-        car = cars.selected(conn, user.id, request.cookies.get(CAR_COOKIE))
-        role = cars.role_of(conn, car.id, user.id) if car else None
-    return render(request, "app.html", user=user, cars=summaries, car=car, role=role)
 
 
 @router.get("/byt-losenord")

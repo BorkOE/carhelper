@@ -2,7 +2,19 @@
 
 {% block title %}{{ car.name if car else "Ingen bil" }} · Vart fan är bilen?!{% endblock %}
 
+{% block head %}
+<link rel="stylesheet" href="/static/leaflet/leaflet.css">
+{% endblock %}
+
 {% block masthead_tools %}
+{% if car and cars|length > 1 %}
+<div class="car-switcher" id="car-switcher">
+  {% for summary in cars %}
+    <a class="pill{% if summary.car.id == car.id %} pill-active{% endif %}" href="/bilar/{{ summary.car.id }}">{{ summary.car.name }}</a>
+  {% endfor %}
+  <a class="pill pill-plus" href="/bilar" aria-label="Alla bilar">+</a>
+</div>
+{% endif %}
 <form method="post" action="/logga-ut" class="inline">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <button type="submit" class="quiet">Logga ut</button>
@@ -10,64 +22,138 @@
 {% endblock %}
 
 {% block content %}
+{% if not car %}
 <section class="stack">
   <p class="eyebrow">
     Inloggad som {{ user.display_name }}{% if user.is_admin %} · admin{% endif %}
   </p>
-  {% if car %}
-    <h1 class="display">{{ car.name }}</h1>
-
-    <div class="card">
-      <p class="badge">{{ "Ägare" if role == "owner" else "Medlem" }}</p>
-      <p>
-        {{ car.plate or "Inget registreringsnummer" }}
-        {% if car.permit_area %} · boendeparkering {{ car.permit_area }}{% endif %}
-      </p>
-      <p class="muted">
-        Kartan, knappen ”Parkera här” och nedräkningen till senast lagliga tid kommer i fas 5.
-        Reglerna och geodatan finns redan på plats.
-      </p>
-      <div class="row">
-        <a class="button" href="/bilar/{{ car.id }}">Bilens inställningar</a>
-        <a class="button button-secondary" href="/bilar">Alla mina bilar</a>
-        <a class="button button-secondary" href="/byt-losenord">Byt lösenord</a>
-        {% if user.is_admin %}<a class="button button-secondary" href="/admin">Admin</a>{% endif %}
-      </div>
+  <h1 class="display">Du har<br>ingen bil</h1>
+  <div class="card">
+    <p>
+      Skapa en bil om du har en — eller öppna inbjudningslänken du har fått från den som
+      äger bilen.
+    </p>
+    <div class="row">
+      <a class="button" href="/bilar">Skapa bil</a>
+      <a class="button button-secondary" href="/bilar">Jag har en inbjudan</a>
     </div>
-
-    {% if cars|length > 1 %}
-      <div class="card">
-        <p class="badge">Dina bilar</p>
-        <ul class="plain-list">
-          {% for summary in cars %}
-            <li>
-              {% if summary.car.id == car.id %}
-                <strong>{{ summary.car.name }}</strong> <span class="tag">visas nu</span>
-              {% else %}
-                <a href="/bilar/{{ summary.car.id }}">{{ summary.car.name }}</a>
-              {% endif %}
-            </li>
-          {% endfor %}
-        </ul>
-      </div>
-    {% endif %}
-  {% else %}
-    <h1 class="display">Du har<br>ingen bil</h1>
-    <div class="card">
-      <p>
-        Skapa en bil om du har en — eller öppna inbjudningslänken du har fått från den som
-        äger bilen.
-      </p>
-      <div class="row">
-        <a class="button" href="/bilar">Skapa bil</a>
-        <a class="button button-secondary" href="/bilar">Jag har en inbjudan</a>
-      </div>
-    </div>
-    {% if user.is_admin %}
-      <p class="muted">
-        Som admin skapar du konton under <a href="/admin/anvandare">Användare</a>.
-      </p>
-    {% endif %}
+  </div>
+  {% if user.is_admin %}
+    <p class="muted">
+      Som admin skapar du konton under <a href="/admin/anvandare">Användare</a>.
+    </p>
   {% endif %}
 </section>
+{% else %}
+<section class="app-screen">
+  <div class="screen-head">
+    <h1 class="display">{{ car.name }}</h1>
+    <p class="eyebrow">
+      {% if car.plate %}{{ car.plate }}{% endif %}{% if car.permit_area %} · {{ car.permit_area }}{% endif %}
+      · {{ "ägare" if role == "owner" else "medlem" }}
+    </p>
+  </div>
+
+  {% if just_logged %}
+    <p class="toast toast-{{ card.tone }}" role="status">{{ card.headline }}</p>
+  {% endif %}
+
+  <div class="status status-{{ card.tone }}" data-state="{{ card.kind }}">
+    <p class="status-headline">{{ card.headline }}</p>
+    {% if card.countdown %}<p class="status-countdown">{{ card.countdown }}</p>{% endif %}
+    <p class="status-detail">{{ card.detail }}</p>
+    {% if parked_label %}
+      <p class="status-meta">Senast flyttad: {{ parked_label }}{% if parked_by %} av {{ parked_by }}{% endif %}</p>
+    {% endif %}
+    {% if card.chips %}
+      <ul class="chips">
+        {% for chip in card.chips %}<li>{{ chip }}</li>{% endfor %}
+      </ul>
+    {% endif %}
+    {% if card.staleness %}<p class="notice notice-warn">{{ card.staleness }}</p>{% endif %}
+    {% if card.data_age %}<p class="notice notice-warn">{{ card.data_age }}</p>{% endif %}
+  </div>
+
+  <div
+    id="map"
+    class="map"
+    data-config='{{ map_config|tojson }}'
+    data-car-id="{{ car.id }}"
+    aria-label="Karta över bilens position"
+  ></div>
+
+  <p class="map-foot">
+    <span class="legend">
+      <i class="dot dot-08"></i>08–12
+      <i class="dot dot-12"></i>12–16
+      <i class="dot dot-18"></i>18–22
+    </span>
+    {% if parking %}
+      <a id="open-in-maps" href="#" target="_blank" rel="noreferrer">Öppna i kartapp</a>
+    {% endif %}
+  </p>
+
+  <div class="screen-actions">
+    <button type="button" class="button primary" id="park-here">Parkera bilen här</button>
+    {% if parking %}
+      <form method="post" action="/app/avsluta" class="inline"
+            onsubmit="return confirm('Avsluta parkeringen? Positionen blir okänd.')">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="quiet">Bilen har flyttats</button>
+      </form>
+    {% endif %}
+    <a class="quiet" href="/historik">Historik</a>
+    <a class="quiet" href="/bilar/{{ car.id }}">Inställningar</a>
+  </div>
+
+  <div class="sheet" id="sheet" hidden>
+    <div class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+      <button type="button" class="sheet-close" id="sheet-close" aria-label="Stäng">×</button>
+
+      <div class="sheet-step" data-step="start">
+        <h2 id="sheet-title">Parkera bilen</h2>
+        <p class="muted" id="sheet-open-note" hidden></p>
+        <button type="button" class="button" id="use-gps">Använd min position</button>
+        <button type="button" class="button button-secondary" id="use-pin">Logga i efterhand</button>
+        <p class="hint">”Logga i efterhand” sätter en nål på kartan och låter dig välja när bilen parkerades.</p>
+      </div>
+
+      <div class="sheet-step" data-step="position" hidden>
+        <h2>Vilken sida av gatan står bilen på?</h2>
+        <p class="hint" id="position-status"></p>
+        <p class="form-error" id="sheet-error" hidden role="alert"></p>
+
+        <fieldset class="kerb-options" id="kerb-options">
+          <legend class="sr-only">Gatusida</legend>
+        </fieldset>
+
+        <div id="retro-time" hidden>
+          <label class="field">
+            <span>När parkerade du?</span>
+            <input type="datetime-local" id="parked-at" step="60">
+          </label>
+          <div class="chips chips-buttons" id="quick-times">
+            <button type="button" class="pill" data-quick="morning">I morse 08:00</button>
+            <button type="button" class="pill" data-quick="yesterday-evening">Igår 18:00</button>
+            <button type="button" class="pill" data-quick="yesterday-morning">Igår 08:00</button>
+          </div>
+          <p class="hint" id="retro-warning" hidden></p>
+        </div>
+
+        <p class="hint" id="pin-hint" hidden>Dra nålen på kartan till platsen där bilen står.</p>
+        <button type="button" class="button" id="save-parking" disabled>Spara parkering</button>
+      </div>
+    </div>
+  </div>
+</section>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+{% if car %}
+<script src="/static/leaflet/leaflet.js"></script>
+<script src="/static/geolocate.js"></script>
+<script src="/static/map.js"></script>
+<script src="/static/app.js"></script>
+{% endif %}
 {% endblock %}

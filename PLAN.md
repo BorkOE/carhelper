@@ -657,7 +657,9 @@ Tunables (env, with these defaults): `PERMIT_MAX_DAYS=7`, `WARN_CHILL_LOCAL_TIME
 
 Auth and session tunables (§10's lockout, D9's sessions): `SESSION_TTL_DAYS=14`,
 `LOGIN_MAX_ATTEMPTS=5`, `LOGIN_LOCKOUT_MINUTES=15`, `COOKIE_SECURE=true` (false only for plain-http
-testing; production is HTTPS, so a false value would be a downgrade).
+testing; production is HTTPS, so a false value would be a downgrade). Map: `MAP_TILE_URL`
+(`https://tile.openstreetmap.org/{z}/{x}/{y}.png` — Q7's default) and `MAP_ATTRIBUTION` (Leaflet renders it;
+removing it violates OSM's terms).
 
 ### 9.2 Verified example table
 
@@ -829,19 +831,21 @@ carhelper/
 │   ├── invites.py             # single-use invite tokens (hash only), accept rules
 │   ├── garage.py              # car/member/invite pages + API (router)
 │   ├── web.py                 # route classification, render(), car authorisation
-│   ├── parkings.py  feedback.py
-│   ├── geo.py                 # projection, point-segment, candidate queries
+│   ├── parkings.py            # logging, ending, history, the §9.4 card
+│   ├── feedback.py
+│   ├── geo.py                 # projection, point-segment, candidate + bbox queries
 │   ├── rules.py               # area-code normaliser, rule matching, next-ban
 │   ├── deadlines.py           # pure deadline engine (§9.1)
+│   ├── sv.py                  # Swedish dates, countdowns, "om 15 tim"
 │   ├── ingest.py              # download → validate → atomic load → meta
 │   ├── worker.py              # tick loop (§9.6), ingest scheduling
-│   ├── cli.py                 # create-admin, ingest, worker, users, deadline-table
+│   ├── cli.py                 # create-admin, create-car, ingest, worker, deadline-table
 │   ├── notify/{__init__,webpush,email,whatsapp}.py
 │   ├── templates/             # base, login, app, history, settings, feedback, admin/*
-│   └── static/                # app.js, map.js, geolocate.js, style.css, leaflet/, icons, manifest, sw.js
+│   └── static/                # app.js, map.js, geolocate.js, style.css, leaflet/ (1.9.4, BSD-2), icons, manifest, sw.js
 ├── tests/
 │   ├── fixtures/mini_miljo.geojson, mini_parkavg.geojson, area_codes.json
-│   └── test_{deadlines,rules,geo,ingest,auth,api,notify}.py
+│   └── test_{deadlines,rules,geo,ingest,auth,api,cars,parkings,notify}.py
 ├── tools/build_fixtures.py    # regenerates the committed mini fixtures (never in CI)
 └── docs/DATA.md               # dataset facts, quirks, refresh + licence notes
 ```
@@ -864,7 +868,7 @@ Status table (update on every commit that completes a phase):
 | 2 | Deadline engine | **done** |
 | 3 | Auth, users, admin bootstrap | **done** |
 | 4 | Cars, membership, invitations | **done** |
-| 5 | Parking log flow + map UI | todo |
+| 5 | Parking log flow + map UI | **done** |
 | 6 | Notifications + worker | todo |
 | 7 | Feedback, admin dashboard, PWA polish | todo |
 | 8 | Deploy to Pi + proxy + backups | todo |
@@ -1013,24 +1017,36 @@ only owner is 409; the plaintext invite token never appears in the database file
 
 **Goal:** the real product: log a parking with a good fix, get a correct deadline, see it on a map.
 
-- [ ] `parkings.py`: create (rule-set selection, permit detection via `park_sections` for **that car**, deadline
+**Status: done (2026-12-13).** Verified against the **live** Malmö datasets (2 279 + 3 403 features) on a scratch
+instance: 21/21 scripted HTTP checks, plus the flow driven in a real browser at 390 × 844 with a mocked fix on
+§9.3's row-3 point. The sheet offers `6:e 1200 - 1600 · 0 m` / `15:e 0800 - 1200 · 7 m` / `Vet inte`; the tapped
+kerb gives `sön 20 dec 16:46` (the permit) and `Vet inte` gives `tis 15 dec 08:00` (the earlier ban) — the four-day
+gap §9.3 predicted. The retro path shows `Loggad i efterhand` + `Plats satt för hand`, `ILLEGAL_NOW` renders
+`P-FÖRBUD GÄLLER NU till 16:00`, a nine-day-old parking renders `TIDEN ÄR UTE`, and `/historik` lists them with the
+`superseded`/`moved` endings. 327 tests; `parkings.py` 96 %, `garage.py` 92 %. Real-device GPS (≥ 3 samples,
+`accuracy_m <= 15`) is phase 8's check — the browser harness mocks the fix and yields one sample.
+
+- [x] `parkings.py`: create (rule-set selection, permit detection via `park_sections` for **that car**, deadline
       compute, snapshot rows, `events` row, close the previous parking of the same car at the new `parked_at`,
       409 when the new time precedes it), end (`moved`/`wrong`), history query.
-- [ ] `templates/app.html` + `static/map.js`: Leaflet vendored, car pin, viewport `geojson` of miljö lines
+- [x] `templates/app.html` + `static/map.js`: Leaflet vendored, car pin, viewport `geojson` of miljö lines
       coloured by window (08–12 green, 12–16 blue, 18–22 red, as Malmö's own map does), popups with rule text +
       next ban, "öppna i kartapp" deep link.
-- [ ] `static/geolocate.js`: the sampling/averaging rule of §7.4, live accuracy readout, manual pin drag.
-- [ ] Logging sheet, two paths (D17): `Använd min position` (GPS) and `Logga i efterhand` — pin on the map plus
+- [x] `static/geolocate.js`: the sampling/averaging rule of §7.4, live accuracy readout, manual pin drag.
+- [x] Logging sheet, two paths (D17): `Använd min position` (GPS) and `Logga i efterhand` — pin on the map plus
       a date/time picker capped at now with quick chips, `position_source='pin'`, `time_source='user'`, and the
-      inline warning about closing the previous parking (§7.4 step 4).
-- [ ] Status card per §7.3/§9.4, incl. `ILLEGAL_NOW`, the passed-deadline state, the retro/pin chips and the
+      inline warning about closing the previous parking (§7.4 step 4). *(No note about an open parking appeared
+      when there was none, and the sheets states it when there is.)*
+- [x] Status card per §7.3/§9.4, incl. `ILLEGAL_NOW`, the passed-deadline state, the retro/pin chips and the
       staleness banner; history shows the same chips and the `superseded` end reason.
-- [ ] Tests: API contract for create/end/state/history, closing the previous parking at a backdated time,
+- [x] Tests: API contract for create/end/state/history, closing the previous parking at a backdated time,
       409/422 for a too-early or future `parked_at`, permit detection fixtures (GK-Z vs non-GK-Z section), and
       the two row-3 outcomes of §9.3 (confirmed vs conservative).
-- [ ] Playwright smoke (local only, not in the Pi image): mocked geolocation → tap nearest kerb → deadline
+- [x] Playwright smoke (local only, not in the Pi image): mocked geolocation → tap nearest kerb → deadline
       `2026-12-19 16:30`; toggle "Vet inte" → `2026-12-15 08:00`; drop a pin with yesterday 18:00 → deadline
-      computed from that time and the previous parking closed there.
+      computed from that time and the previous parking closed there. *(Driven through the browser harness against
+      a real Chrome with a CDP geolocation override instead of a committed Playwright suite — see §15. Both
+      deadlines and the retro closure were observed live; the automation is not in the repo.)*
 
 **Acceptance:** on an iPhone over HTTPS, logging a parking reports `accuracy_m <= 15` and ≥ 3 samples; a parking
 logged retroactively from a pin shows `Loggad i efterhand`, closes the previous parking at the chosen time, and
@@ -1149,6 +1165,9 @@ still fire exactly once; `dataset_meta.fetched_at` advances within 24 h without 
    cars", not "one car".
 7. **Q7 — map tiles.** Is calling OpenStreetMap's public tiles from a private 2-user app acceptable, or should
    the Pi host a tile cache (or use a free provider with a key)? Attribution is required either way.
+   **Resolved (2026-12-13): OSM's public tiles, attribution rendered by Leaflet.** A two-person app requesting a
+   few dozen tiles per view is inside OSM's usage policy, and `MAP_TILE_URL` makes a self-hosted cache a config
+   change rather than a code change (phase 9).
 8. **Q8 — history retention.** Keep parking history forever, or prune after N months? (Default now: forever, it
    is a few hundred rows a year.)
 9. **Q9 — "unknown position" wording.** When nobody has logged the car for days, should the app say
@@ -1198,6 +1217,13 @@ still fire exactly once; `dataset_meta.fetched_at` advances within 24 h without 
 | 2026-12-13 | 4 | The invite link is rendered into the car page after `POST /bilar/<id>/inbjudan` instead of being passed through a redirect URL | A token in a query string would land in our own request log (`app.py` logs every path) and in browser history — the whole point of storing only its hash | `garage.create_invite_page`; the JSON route returns the link in the body |
 | 2026-12-13 | 4 | Every page action has both a server-rendered form **and** the JSON route | The forms work with JavaScript disabled (the fallback the map cannot give), while §10's contract stays the single documented API. Both are thin wrappers over the same data layer | `garage.py`; tests cover both paths |
 | 2026-12-13 | 4 | An invite with `role: "owner"` transfers ownership on accept | "Invite someone as the new owner" is the only way a second person can take over without the old owner acting twice; doing it in the accept transaction keeps invariant 21 | `invites.accept` → `members.promote_owner` |
+| 2026-12-13 | 5 | **Bug found live and fixed:** the deadline engine was being fed a UTC `parked_at`, so every ban-based deadline came out one or two hours late (a 08:00 ban showed as 09:00) | §9.1 says the engine takes local time and the unit tests do; the API path builds `parked_at` from a UTC clock. Caught by the live acceptance run against the real dataset, not by the suite | `log_parking` converts to `settings.tz` before `compute()`; `geo`'s `now` too; regression test `test_a_utc_parked_at_gets_the_same_deadline_as_the_local_one` |
+| 2026-12-13 | 5 | A chosen time within **2 minutes** of `logged_at` is recorded as `time_source='now'` | A `datetime-local` input has minute resolution, so the retro sheet's default (the current minute) would brand an ordinary "I just parked" as retrologged and show the `Loggad i efterhand` chip | `parkings.NOW_TOLERANCE`; genuine backdates still get `'user'` and the chips |
+| 2026-12-13 | 5 | The `ILLEGAL_NOW` card reads "gäller till HH:00" out of the snapshot's rule text, not from `deadline_at` | Invariant 3 pins `deadline_at = parked_at` for `ILLEGAL_NOW`, so the end of the running window is not in any column — `parse_bans_from_text` recovers it from the sentence the app stored, which is also what the sign says | `parkings._active_ban_end` |
+| 2026-12-13 | 5 | A failed GPS sample still places the pin at the last reading | Falling back to the map's centre forced the user to drag from the middle of Malmö; "roughly right, adjust" is strictly better, and the accuracy claim is still dropped (`position_source='pin'`) | `geolocate.js` attaches `error.last`; `app.js` uses it |
+| 2026-12-13 | 5 | No committed Playwright suite; the smoke ran through the browser harness (real Chrome + CDP geolocation) | A Playwright suite means ~150 MB of browser binaries in a project with no other JS tooling, and the plan already says "local only, not in the Pi image". The same flow and the exact deadlines were verified live; if regressions in `app.js` become a pattern, phase 7 can add the suite | Noted in the phase-5 task and here |
+| 2026-12-13 | 5 | `MAP_TILE_URL`/`MAP_ATTRIBUTION` are settings (Q7), Leaflet 1.9.4 vendored under `static/leaflet/` with its BSD-2 licence | Q7's default is OSM's public tiles with attribution; making it configurable means a tile cache later is a `.env` change | §9.1, `.env.example` |
+| 2026-12-13 | 5 | `/app`, `/historik` and the parking routes live in `garage.py` (moved out of `auth.py`) | The car screen is the car domain's screen; `auth.py` keeps identity. One router per domain keeps the factory thin | §11 |
 
 ---
 
@@ -1213,6 +1239,7 @@ still fire exactly once; `dataset_meta.fetched_at` advances within 24 h without 
 | 2026-12-13 | Phase 2 done: `deadlines.py` (`compute` → `Deadline` with state/instant/reason/kind/trigger plus sorted candidates, `warn_times` with the 07:00 floor and drop-not-clamp suppression), the §9.2 table as `DEADLINE_CASES` in `cli.py` with a `deadline-table` subcommand that needs no secrets, `test_deadlines.py` (13 table rows, month-end, both DST directions, three backdating cases, 200-case property test, AST check that the module never reads a clock), a test that parses §9.2 out of this file and diffs it against the engine, `pytest-cov` + `make cov`; 162 tests, `deadlines.py` at 100 % coverage. §9.2's case L corrected (§15). |
 | 2026-12-13 | Phase 3 done: `security.py` (scrypt n=2¹⁵ with the `maxmem` the parameters need, `scrypt$n$r$p$salt$hash` storage, SHA-256 session tokens, CSRF double submit, one-time passwords, timing-equalised failed logins), `users.py` (create/disable/admin/reset with a last-admin guard, username and password rules, the `login_attempts` lockout), `auth.py` router (login, logout, `/byt-losenord`, forced change, `/app` shell, `/admin` + `/admin/anvandare`, the admin JSON API), `web.py` (route classification the tests police, `render()`, `api_error()`), the guard middleware (`request.state.user`, admin gate, 302/401/403, CSRF for `/api`, forced password change), `cli.py create-admin` (env/stdin, `--force`, creates the schema), `login.html`/`app.html`/`password.html`/`admin*.html` + form/table CSS, `index.html` removed; 233 tests, `security.py` 98 %. |
 | 2026-12-13 | Phase 4 done: `cars.py` (create with the owner row in one transaction, list, update/archive, the `car` cookie resolved against membership), `members.py` (add/resurrect, revoke with the last-owner guard, `promote_owner` + `transfer_owner`), `invites.py` (32-byte token, hash-only storage, 14-day expiry, idempotent accept, 410/409 rules, owner-invites transfer), `garage.py` (pages `/bilar`, `/bilar/<id>`, `/inbjudan/<token>` with server-rendered forms **and** §10's JSON routes, plus `POST /api/cars/{id}/owner`), `db.transaction()` helper, `web.car_for_member`/`car_for_owner` (404/403 per invariant 20), `/inbjudan` added to the protected prefixes, `cli.py create-car`, three templates, 284 tests; verified over real HTTP 18/18 and at 390 × 844. |
+| 2026-12-13 | Phase 5 done: `parkings.py` (rule-set selection with confirmed/conservative confidence, permit detection per car, deadline + `parking_rules` snapshot + `events` in one transaction, supersede-at-the-new-time, end/history, the §9.4 card as data), `geo.miljo_in_bbox`, `sv.py` (Swedish dates/countdowns), `garage.py` gained `/app`, `/app/avsluta`, `/historik`, `rules/nearby`, `rules/geojson`, `POST .../parkings`, `POST /api/parkings/{id}/end`, `.../history`, and a `state` that now carries deadline + rules + card; Leaflet 1.9.4 vendored, `map.js`/`geolocate.js`/`app.js`, the logging sheet with both paths, the status card, history page, map settings; 327 tests. Two live-run findings fixed (UTC→local deadline, pin fallback). |
 
 ---
 

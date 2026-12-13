@@ -191,6 +191,39 @@ def section_candidates(
     return tuple(hits)
 
 
+def miljo_in_bbox(
+    conn: sqlite3.Connection,
+    *,
+    min_lon: float,
+    min_lat: float,
+    max_lon: float,
+    max_lat: float,
+    limit: int = 600,
+) -> list[sqlite3.Row]:
+    """The miljöparkering rows that intersect a viewport, for the map layer (§7.3).
+
+    The rtree does the heavy lifting, so a phone asking for one city block never downloads
+    the 2 279 lines. ``limit`` is a guard, not a pagination: it keeps a zoomed-out request
+    from shipping the whole dataset to a device on 3G.
+    """
+    if _has_rtree(conn, "miljo_rules"):
+        rows = conn.execute(
+            "SELECT r.* FROM miljo_rules_rtree t JOIN miljo_rules r ON r.id = t.id"
+            " WHERE t.min_lon <= ? AND t.max_lon >= ? AND t.min_lat <= ? AND t.max_lat >= ?"
+            " ORDER BY r.id LIMIT ?",
+            (max_lon, min_lon, max_lat, min_lat, limit),
+        ).fetchall()
+        return list(rows)
+    return list(  # pragma: no cover - every database carhelper creates has the rtree
+        conn.execute(
+            "SELECT r.* FROM miljo_rules r"
+            " WHERE r.min_lon <= ? AND r.max_lon >= ? AND r.min_lat <= ? AND r.max_lat >= ?"
+            " ORDER BY r.id LIMIT ?",
+            (max_lon, min_lon, max_lat, min_lat, limit),
+        ).fetchall()
+    )
+
+
 def nearby(
     conn: sqlite3.Connection,
     lon: float,

@@ -13,6 +13,7 @@ member, admin passes), so no handler has to remember the rule.
 
 from __future__ import annotations
 
+import json
 import logging
 from contextlib import closing
 from datetime import UTC, datetime
@@ -21,7 +22,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from . import cars, invites, members
+from . import cars, geo, invites, members, parkings, sv
 from .config import Settings
 from .db import connect
 from .users import User
@@ -41,6 +42,9 @@ router = APIRouter()
 
 CAR_COOKIE = "car"
 CAR_COOKIE_MAX_AGE = 365 * 24 * 3600
+
+# The map layer's colour scheme mirrors Malmö's own map (§7.3): the window is the key.
+WINDOW_COLOURS = {(8, 12): "#2f8f4e", (12, 16): "#2b6cb0", (18, 22): "#b3261e"}
 
 
 # --- helpers ------------------------------------------------------------------------
@@ -364,36 +368,14 @@ async def create_car(request: Request) -> Any:
 
 @router.get("/api/cars/{car_id}/state")
 async def car_state(request: Request, car_id: int) -> Any:
-    """Car + open parking for a member. Phase 5 adds the deadline and the rule set."""
+    """Car + open parking + deadline + rule snapshot + the card (§10, filled in by phase 5)."""
     user = current_user(request)
-    with closing(connect(_settings(request))) as conn:
+    settings = _settings(request)
+    now = datetime.now(UTC)
+    with closing(connect(settings)) as conn:
         car = car_for_member(conn, car_id, user)
-        role = cars.role_of(conn, car.id, user.id)
-        row = conn.execute(
-            "SELECT id, parked_at, lat, lon FROM parkings WHERE car_id = ? AND ended_at IS NULL",
-            (car.id,),
-        ).fetchone()
-    open_parking = (
-        None
-        if row is None
-        else {"id": row["id"], "parked_at": row["parked_at"], "lat": row["lat"], "lon": row["lon"]}
-    )
-    return JSONResponse(
-        {
-            "car": {
-                "id": car.id,
-                "name": car.name,
-                "plate": car.plate,
-                "permit_area": car.permit_area,
-                "permit_max_days": car.permit_max_days,
-                "archived": car.is_archived,
-            },
-            "role": role,
-            "open_parking": open_parking,
-            "deadline": None,  # phase 5
-            "server_time": datetime.now(UTC).isoformat(timespec="seconds"),
-        }
-    )
+        payload = _state_json(conn, car, user, now=now, settings=settings)
+    return JSONResponse(payload)
 
 
 @router.patch("/api/cars/{car_id}")
@@ -511,4 +493,459 @@ async def transfer_owner(request: Request, car_id: int) -> Any:
     return JSONResponse(car_json(summary))
 
 
-__all__ = ["CAR_COOKIE", "car_json", "router"]
+# --- the app screen (§7.3) ----------------------------------------------------------
+
+
+def _dataset_age_hours(conn: Any) -> float | None:
+    row = conn.execute("SELECT MAX(fetched_at) AS ts FROM dataset_meta").fetchone()
+    if row is None or not row["ts"]:
+        return None
+    fetched = datetime.fromisoformat(row["ts"])
+    if fetched.tzinfo is None:
+        fetched = fetched.replace(tzinfo=UTC)
+    return (datetime.now(UTC) - fetched).total_seconds() / 3600
+
+
+def _as_float(value: Any) -> float | None:
+    if value in (None, ""):
+        return None
+    return float(value)
+
+
+def _parse_parked_at(raw: Any, settings: Settings, *, now: datetime) -> datetime:
+    """``datetime-local`` sends a naive local wall clock; an offset is taken as given."""
+    if raw in (None, ""):
+        return now
+    text = str(raw).strip().replace("Z", "+00:00")
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise parkings.ParkingError("Tiden kunde inte läsas.") from exc
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=settings.tz)
+    return moment.astimezone(UTC)
+
+
+def _card_json(card: parkings.Card) -> dict[str, Any]:
+    return {
+        "kind": card.kind,
+        "tone": card.tone,
+        "headline": card.headline,
+        "detail": card.detail,
+        "countdown": card.countdown,
+        "chips": list(card.chips),
+        "staleness": card.staleness,
+        "data_age": card.data_age,
+    }
+
+
+def _rules_json(rules: list[parkings.RuleRow]) -> list[dict[str, Any]]:
+    return [
+        {
+            "kind": rule.kind,
+            "rule_gid": rule.rule_gid,
+            "distance_m": rule.distance_m,
+            "detail": rule.detail,
+            "confirmed": rule.confirmed,
+        }
+        for rule in rules
+    ]
+
+
+def _state_json(
+    conn: Any, car: cars.Car, user: User, *, now: datetime, settings: Settings
+) -> dict[str, Any]:
+    """The payload behind both ``GET /api/cars/{id}/state`` and the rendered card."""
+    parking = parkings.open_parking(conn, car.id)
+    rules = parkings.rules_of(conn, parking.id) if parking else []
+    card = parkings.describe(
+        parking,
+        car=car,
+        rules=rules,
+        now=now,
+        settings=settings,
+        dataset_age_hours=_dataset_age_hours(conn),
+    )
+    event = parkings.last_event(conn, car.id)
+    return {
+        "car": {
+            "id": car.id,
+            "name": car.name,
+            "plate": car.plate,
+            "permit_area": car.permit_area,
+            "permit_max_days": car.permit_max_days,
+            "archived": car.is_archived,
+        },
+        "role": cars.role_of(conn, car.id, user.id),
+        "open_parking": parking.as_json(tz=settings.tz) if parking else None,
+        "deadline": (
+            {
+                "at": parking.deadline_at,
+                "state": parking.deadline_state,
+                "reason": parking.deadline_reason,
+                "confidence": parking.deadline_confidence,
+                "at_local": sv.datetime_short(parking.deadline.astimezone(settings.tz))
+                if parking.deadline
+                else None,
+            }
+            if parking
+            else None
+        ),
+        "rules": _rules_json(rules),
+        "card": _card_json(card),
+        "last_event": (
+            {"kind": event["kind"], "at": event["at"], "user": event["user_name"]}
+            if event
+            else None
+        ),
+        "server_time": now.isoformat(timespec="seconds"),
+    }
+
+
+@router.get("/app", response_class=HTMLResponse)
+async def app_page(request: Request, loggad: str | None = None) -> Any:
+    user = current_user(request)
+    settings = _settings(request)
+    now = datetime.now(UTC)
+    with closing(connect(settings)) as conn:
+        summaries = cars.list_for_user(conn, user.id)
+        car = cars.selected(conn, user.id, request.cookies.get(CAR_COOKIE))
+        role = cars.role_of(conn, car.id, user.id) if car else None
+        parking = None
+        rules: list[parkings.RuleRow] = []
+        card = None
+        age = None
+        parked_label = parked_by = None
+        if car is not None:
+            parking = parkings.open_parking(conn, car.id)
+            rules = parkings.rules_of(conn, parking.id) if parking else []
+            age = _dataset_age_hours(conn)
+            card = parkings.describe(
+                parking, car=car, rules=rules, now=now, settings=settings, dataset_age_hours=age
+            )
+            if parking is not None:
+                local_parked = parking.parked.astimezone(settings.tz)
+                local_now = now.astimezone(settings.tz)
+                parked_label = (
+                    f"{sv.day_relative(local_parked, local_now)} {sv.clock(local_parked)}"
+                )
+                row = conn.execute(
+                    "SELECT display_name FROM users WHERE id = ?", (parking.logged_by,)
+                ).fetchone()
+                parked_by = row["display_name"] if row else None
+
+    map_config = {
+        "carId": car.id if car else None,
+        "lat": parking.lat if parking else None,
+        "lon": parking.lon if parking else None,
+        "permitArea": car.permit_area if car else None,
+        "openParkedAt": (
+            sv.datetime_short(parking.parked.astimezone(settings.tz)) if parking else None
+        ),
+        "tileUrl": settings.map_tile_url,
+        "attribution": settings.map_attribution,
+        "geoConfirmRadiusM": settings.geo_confirm_same_curb_m,
+        "gpsSampleSeconds": settings.gps_sample_seconds,
+        "gpsMinSamples": settings.gps_min_samples,
+        "gpsMaxAccuracyM": settings.gps_max_accuracy_m,
+    }
+    response = render(
+        request,
+        "app.html",
+        user=user,
+        cars=summaries,
+        car=car,
+        role=role,
+        parking=parking,
+        rules=rules,
+        card=card,
+        map_config=map_config,
+        just_logged=bool(loggad),
+        now=now,
+        dataset_age_hours=age,
+        parked_label=parked_label,
+        parked_by=parked_by,
+    )
+    if car is not None:
+        _remember_car(response, car.id, settings)
+    return response
+
+
+@router.post("/app/avsluta")
+async def end_parking_page(request: Request) -> Any:
+    """The "Bilen har flyttats" button: end without logging a new position."""
+    user = current_user(request)
+    form = await request.form()
+    require_form_csrf(request, form.get("csrf_token"))
+    settings = _settings(request)
+    now = datetime.now(UTC)
+
+    with closing(connect(settings)) as conn:
+        car = cars.selected(conn, user.id, request.cookies.get(CAR_COOKIE))
+        if car is None:
+            return RedirectResponse("/bilar", status_code=303)
+        car_for_member(conn, car.id, user)
+        parking = parkings.open_parking(conn, car.id)
+        if parking is not None:
+            parkings.end_parking(conn, parking.id, user_id=user.id, reason="moved", now=now)
+    return RedirectResponse("/app", status_code=303)
+
+
+@router.get("/historik", response_class=HTMLResponse)
+async def history_page(request: Request) -> Any:
+    user = current_user(request)
+    settings = _settings(request)
+    now = datetime.now(UTC)
+    with closing(connect(settings)) as conn:
+        car = cars.selected(conn, user.id, request.cookies.get(CAR_COOKIE))
+        rows = parkings.history(conn, car.id, limit=100) if car else []
+
+    entries = []
+    for row in rows:
+        parked = datetime.fromisoformat(row["parked_at"])
+        ended = datetime.fromisoformat(row["ended_at"]) if row["ended_at"] else None
+        deadline = datetime.fromisoformat(row["deadline_at"]) if row["deadline_at"] else None
+        duration_hours = ((ended or now) - parked).total_seconds() / 3600
+        entries.append(
+            {
+                "id": row["id"],
+                "parked": sv.datetime_short(parked.astimezone(settings.tz)),
+                "author": row["author_name"],
+                "deadline": sv.datetime_short(deadline.astimezone(settings.tz))
+                if deadline
+                else None,
+                "state": row["deadline_state"],
+                "reason": row["deadline_reason"],
+                "retro": row["time_source"] == "user",
+                "pinned": row["position_source"] == "pin",
+                "ended_reason": row["ended_reason"],
+                "duration": sv.age_in_words(duration_hours),
+                "open": row["ended_at"] is None,
+                "late": bool(deadline) and deadline < (ended or now),
+            }
+        )
+    return render(request, "history.html", user=user, car=car, entries=entries)
+
+
+# --- the map's data (§7.3) ----------------------------------------------------------
+
+
+@router.get("/api/cars/{car_id}/rules/nearby")
+async def rules_nearby(request: Request, car_id: int, lat: float, lon: float) -> Any:
+    """Candidates for the kerb question (§7.4 step 5)."""
+    user = current_user(request)
+    settings = _settings(request)
+    now = datetime.now(settings.tz)  # local: rule windows are wall-clock times
+    with closing(connect(settings)) as conn:
+        car = car_for_member(conn, car_id, user)
+        near = geo.nearby(
+            conn,
+            lon,
+            lat,
+            miljo_radius_m=settings.geo_miljo_radius_m,
+            section_radius_m=settings.geo_section_radius_m,
+            now=now,
+        )
+        in_permit, matched_section = parkings.detect_permit(near, car)
+    return JSONResponse(
+        {
+            "miljo": [
+                {
+                    "gid": hit.gid,
+                    "distance_m": hit.distance_m,
+                    "day": hit.day,
+                    "tid": hit.tid_label,
+                    "text": hit.text,
+                    "next_ban": hit.next_ban.isoformat(timespec="minutes")
+                    if hit.next_ban
+                    else None,
+                    "colour": WINDOW_COLOURS.get((hit.start_hour, hit.end_hour), "#62675c"),
+                }
+                for hit in near.miljo
+            ],
+            "sections": [
+                {
+                    "gid": hit.gid,
+                    "distance_m": hit.distance_m,
+                    "areas": list(hit.area_codes),
+                    "taxa": hit.taxa,
+                    "places": hit.places,
+                }
+                for hit in near.sections
+            ],
+            "in_permit_area": in_permit,
+            "section_gid": matched_section,
+            "permit_area": car.permit_area,
+            "confirm_same_curb_m": settings.geo_confirm_same_curb_m,
+            "conservative_radius_m": settings.geo_conservative_radius_m,
+        }
+    )
+
+
+@router.get("/api/cars/{car_id}/rules/geojson")
+async def rules_geojson(request: Request, car_id: int, bbox: str) -> Any:
+    """The miljöparkering lines inside a viewport, for the Leaflet layer."""
+    user = current_user(request)
+    settings = _settings(request)
+    try:
+        min_lon, min_lat, max_lon, max_lat = (float(part) for part in bbox.split(","))
+    except ValueError:
+        return api_error("invalid_bbox", "bbox ska vara minLon,minLat,maxLon,maxLat.", 422)
+    if not (-180 <= min_lon < max_lon <= 180 and -90 <= min_lat < max_lat <= 90):
+        return api_error("invalid_bbox", "bbox ligger utanför kartan.", 422)
+
+    with closing(connect(settings)) as conn:
+        car_for_member(conn, car_id, user)
+        rows = geo.miljo_in_bbox(
+            conn, min_lon=min_lon, min_lat=min_lat, max_lon=max_lon, max_lat=max_lat
+        )
+    features = [
+        {
+            "type": "Feature",
+            "geometry": {"type": "MultiLineString", "coordinates": json.loads(row["geom"])},
+            "properties": {
+                "gid": row["gid"],
+                "day": row["day"],
+                "start": row["start_hour"],
+                "end": row["end_hour"],
+                "text": row["rule_text"],
+                "kind": row["kind"],
+                "colour": WINDOW_COLOURS.get((row["start_hour"], row["end_hour"]), "#62675c"),
+            },
+        }
+        for row in rows
+    ]
+    return JSONResponse(
+        {"type": "FeatureCollection", "features": features},
+        headers={"Cache-Control": "private, max-age=60"},
+    )
+
+
+# --- parkings over JSON (§10) --------------------------------------------------------
+
+
+@router.post("/api/cars/{car_id}/parkings", status_code=201)
+async def log_parking(request: Request, car_id: int) -> Any:
+    user = current_user(request)
+    settings = _settings(request)
+    data = await json_body(request)
+    now = datetime.now(UTC)
+
+    try:
+        lat = _as_float(data.get("lat"))
+        lon = _as_float(data.get("lon"))
+    except (TypeError, ValueError):
+        return api_error("invalid_position", "Ange lat och lon.", 422)
+    if lat is None or lon is None:
+        return api_error("invalid_position", "Ange lat och lon.", 422)
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return api_error("invalid_position", "Positionen ligger utanför jorden.", 422)
+
+    try:
+        accuracy_m = _as_float(data.get("accuracy_m"))
+    except (TypeError, ValueError):
+        return api_error("invalid_position", "accuracy_m måste vara ett tal.", 422)
+    if accuracy_m is not None and accuracy_m < 0:
+        return api_error("invalid_position", "accuracy_m kan inte vara negativ.", 422)
+
+    try:
+        parked_at = _parse_parked_at(data.get("parked_at"), settings, now=now)
+        chosen = [int(gid) for gid in (data.get("chosen_gids") or [])]
+        section_raw = data.get("section_gid")
+        section_gid = int(section_raw) if section_raw not in (None, "") else None
+    except (TypeError, ValueError, parkings.ParkingError):
+        return api_error("invalid_time", "Tiden eller regelvalet kunde inte läsas.", 422)
+
+    with closing(connect(settings)) as conn:
+        car = car_for_member(conn, car_id, user)
+        try:
+            parking = parkings.log_parking(
+                conn,
+                car=car,
+                user_id=user.id,
+                lat=lat,
+                lon=lon,
+                position_source=str(data.get("position_source") or "gps"),
+                parked_at=parked_at,
+                logged_at=now,
+                settings=settings,
+                accuracy_m=accuracy_m,
+                note=data.get("note"),
+                section_gid=section_gid,
+                chosen_gids=chosen,
+            )
+        except parkings.InTheFuture as exc:
+            return api_error("parked_in_the_future", str(exc), 422)
+        except parkings.BeforeOpenParking as exc:
+            return JSONResponse(
+                {
+                    "error": {"code": "before_open_parking", "message": str(exc)},
+                    "parked_at": exc.parked_at.isoformat(timespec="seconds"),
+                    "open_parked_at": exc.open_parked_at.isoformat(timespec="seconds"),
+                },
+                status_code=409,
+            )
+        except parkings.ParkingError as exc:
+            return api_error("invalid_parking", str(exc), 400)
+        rules = parkings.rules_of(conn, parking.id)
+        card = parkings.describe(parking, car=car, rules=rules, now=now, settings=settings)
+    return JSONResponse(
+        {**parking.as_json(tz=settings.tz), "rules": _rules_json(rules), "card": _card_json(card)},
+        status_code=201,
+    )
+
+
+@router.post("/api/parkings/{parking_id}/end")
+async def end_parking(request: Request, parking_id: int) -> Any:
+    user = current_user(request)
+    settings = _settings(request)
+    data = await json_body(request)
+    reason = str(data.get("reason") or parkings.END_MOVED)
+    now = datetime.now(UTC)
+
+    with closing(connect(settings)) as conn:
+        parking = parkings.get(conn, parking_id)
+        if parking is None:
+            return api_error("not_found", "Parkeringen finns inte.", 404)
+        car = car_for_member(conn, parking.car_id, user)
+        try:
+            ended = parkings.end_parking(conn, parking.id, user_id=user.id, reason=reason, now=now)
+        except parkings.ParkingError as exc:
+            return api_error("invalid_end", str(exc), 409)
+        card = parkings.describe(
+            None, car=car, now=now, settings=settings, dataset_age_hours=_dataset_age_hours(conn)
+        )
+    return JSONResponse(
+        {"parking": ended.as_json(tz=settings.tz), "card": _card_json(card)}, status_code=200
+    )
+
+
+@router.get("/api/cars/{car_id}/history")
+async def history_api(
+    request: Request, car_id: int, limit: int = 50, before: str | None = None
+) -> Any:
+    user = current_user(request)
+    settings = _settings(request)
+    limit = max(1, min(200, limit))
+    with closing(connect(settings)) as conn:
+        car_for_member(conn, car_id, user)
+        rows = parkings.history(conn, car_id, limit=limit, before=before)
+    items = []
+    for row in rows:
+        parking = parkings.Parking.from_row(row)
+        items.append(
+            {
+                **parking.as_json(tz=settings.tz),
+                "author": row["author_name"],
+                "ended_by": row["ended_by_name"],
+            }
+        )
+    return JSONResponse(
+        {
+            "items": items,
+            "next_before": rows[-1]["parked_at"] if len(rows) == limit else None,
+        }
+    )
+
+
+__all__ = ["CAR_COOKIE", "WINDOW_COLOURS", "car_json", "router"]
