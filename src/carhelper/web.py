@@ -87,9 +87,16 @@ def render(
     context.setdefault("user", getattr(request.state, "user", None))
     context.setdefault("csrf_token", getattr(request.state, "csrf_token", ""))
     context.setdefault("version", __version__)
+    context.setdefault("asset_version", getattr(request.app.state, "asset_version", ""))
     templates = request.app.state.templates
     return templates.TemplateResponse(
-        request=request, name=name, context=context, status_code=status_code
+        request=request,
+        name=name,
+        context=context,
+        status_code=status_code,
+        # HTML must never be served stale: a cached page pointing at the previous bundle is
+        # half the "old and new at the same time" problem.
+        headers={"Cache-Control": "no-cache"},
     )
 
 

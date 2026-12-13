@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import logging
 import sqlite3
 import time
@@ -73,6 +74,21 @@ STATUS_HINTS = {
 }
 
 CSRF_MAX_AGE = 30 * 24 * 3600
+
+
+def static_version(directory: Path) -> str:
+    """A short hash of the CSS/JS bundle, appended to every asset URL.
+
+    Cache busting that does not depend on a human bumping a number: change any file and
+    every asset URL changes with it. This is what stops a phone holding an old ``map.js``
+    next to a new ``app.js`` — a mismatch that silently disables the map controls.
+    """
+    digest = hashlib.sha256()
+    for path in sorted(directory.rglob("*")):
+        if path.is_file() and path.suffix in {".js", ".css"}:
+            digest.update(path.name.encode())
+            digest.update(path.read_bytes())
+    return digest.hexdigest()[:10]
 
 
 def dataset_age_hours(settings: Settings) -> float | None:
@@ -159,6 +175,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url=None,
     )
     app.state.settings = resolved
+    app.state.asset_version = static_version(STATIC_DIR)
     app.state.started_at = time.time()
     app.state.templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

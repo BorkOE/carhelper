@@ -15,7 +15,28 @@
   "use strict";
 
   const mapEl = document.getElementById("map");
-  if (!mapEl || !window.L) return;
+  if (!mapEl) return;
+
+  function fatal(message) {
+    const box = document.createElement("p");
+    box.className = "form-error app-fatal";
+    box.setAttribute("role", "alert");
+    box.textContent = message;
+    document.body.insertBefore(box, document.body.firstChild);
+    window.scrollTo(0, 0);
+  }
+
+  // A half-loaded page is worse than a broken one: say so instead of returning silently.
+  if (!window.L) {
+    fatal("Kartan kunde inte laddas. Ladda om sidan.");
+    return;
+  }
+  if (!window.CarhelperMap || window.CarhelperMap.API !== 3) {
+    fatal(
+      "Sidan blandar en gammal och en ny version av appen. Ladda om sidan (dra nedåt i webbläsaren)."
+    );
+    return;
+  }
 
   const config = JSON.parse(mapEl.dataset.config);
   const carId = mapEl.dataset.carId;
@@ -37,7 +58,13 @@
   const placePinButton = $("place-pin");
   const pinModeHint = $("pin-mode-hint");
 
-  const mapApi = window.CarhelperMap.create(mapEl, config);
+  let mapApi;
+  try {
+    mapApi = window.CarhelperMap.create(mapEl, config);
+  } catch (error) {
+    fatal("Kartan kunde inte startas: " + error.message + ". Ladda om sidan.");
+    return;
+  }
 
   let mode = "gps"; // "gps" | "pin"
   let accuracy = null;
@@ -182,6 +209,7 @@
     saveButton.disabled = true;
 
     try {
+      if (!window.CarhelperGeo) throw new Error("GPS-modulen laddades inte. Ladda om sidan.");
       const fix = await window.CarhelperGeo.sample({
         seconds: config.gpsSampleSeconds,
         minSamples: config.gpsMinSamples,

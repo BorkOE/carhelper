@@ -3,7 +3,7 @@
 {% block title %}{{ car.name if car else "Ingen bil" }} · Vart fan är bilen?!{% endblock %}
 
 {% block head %}
-<link rel="stylesheet" href="/static/leaflet/leaflet.css">
+<link rel="stylesheet" href="/static/leaflet/leaflet.css?v={{ asset_version }}">
 {% endblock %}
 
 {% block masthead_tools %}
@@ -175,9 +175,9 @@
 </script>
 
 {% if car %}
-<script src="/static/leaflet/leaflet.js"></script>
-<script src="/static/geolocate.js"></script>
-<script src="/static/map.js"></script>
-<script src="/static/app.js"></script>
+<script src="/static/leaflet/leaflet.js?v={{ asset_version }}"></script>
+<script src="/static/geolocate.js?v={{ asset_version }}"></script>
+<script src="/static/map.js?v={{ asset_version }}"></script>
+<script src="/static/app.js?v={{ asset_version }}"></script>
 {% endif %}
 {% endblock %}

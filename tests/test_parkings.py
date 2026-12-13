@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -861,3 +862,33 @@ def test_parking_needs_the_csrf_header(geo_admin: TestClient, car_with_permit: c
     )
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "csrf_failed"
+
+
+def test_the_asset_urls_carry_the_bundle_version(
+    geo_admin: TestClient, car_with_permit: cars.Car
+) -> None:
+    """Cache busting by content hash: a phone must not mix an old script with a new page."""
+    response = geo_admin.get("/app")
+    body = response.text
+    for asset in (
+        "/static/leaflet/leaflet.js?v=",
+        "/static/geolocate.js?v=",
+        "/static/map.js?v=",
+        "/static/app.js?v=",
+        "/static/leaflet/leaflet.css?v=",
+        "/static/style.css?v=",
+    ):
+        assert asset in body, asset
+    # the page itself must never be cached: a stale page is the other half of the problem
+    assert response.headers["cache-control"] == "no-cache"
+
+
+def test_the_map_and_the_page_agree_on_the_api_version() -> None:
+    """The two numbers that keep a stale ``map.js`` from silently disabling the buttons."""
+    static = Path(parkings.__file__).parent / "static"
+    map_js = (static / "map.js").read_text()
+    app_js = (static / "app.js").read_text()
+    published = re.search(r"window\.CarhelperMap = \{ create: create, API: (\d+) \}", map_js)
+    expected = re.search(r"window\.CarhelperMap\.API !== (\d+)", app_js)
+    assert published and expected, "both files must state the API version"
+    assert published.group(1) == expected.group(1)

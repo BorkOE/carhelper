@@ -263,5 +263,8 @@
     };
   }
 
-  window.CarhelperMap = { create: create };
+  // The number app.js checks. Bump it whenever the object `create` returns changes shape:
+  // a phone that cached an older map.js next to a newer app.js then gets a clear message
+  // instead of buttons that silently do nothing.
+  window.CarhelperMap = { create: create, API: 3 };
 })();

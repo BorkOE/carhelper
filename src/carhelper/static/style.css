@@ -989,6 +989,16 @@ body.sheet-open {
   font-size: 14px;
 }
 
+/* A fatal client-side failure (stale bundle, map did not start) has to be visible even if
+   the user has scrolled — "nothing happens" is the bug this replaces. */
+.app-fatal {
+  position: sticky;
+  top: 0;
+  z-index: 2000;
+  margin: 0;
+  border-radius: 0;
+}
+
 .error-lead {
   margin: 0;
   font-size: 17px;
