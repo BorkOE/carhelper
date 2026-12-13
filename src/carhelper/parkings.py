@@ -937,7 +937,7 @@ def describe(
             kind="empty",
             tone="muted",
             headline="Ingen parkering loggad",
-            detail="Tryck på ”Parkera bilen här” när du ställer bilen.",
+            detail="Tryck på ”Parkera här och nu” när du ställer bilen.",
         )
 
     rules = rules or []

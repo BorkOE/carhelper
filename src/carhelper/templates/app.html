@@ -80,19 +80,25 @@
     {% if card.data_age %}<p class="notice notice-warn">{{ card.data_age }}</p>{% endif %}
   </div>
 
-  <div
-    id="map"
-    class="map"
-    data-config='{{ map_config|tojson }}'
-    data-car-id="{{ car.id }}"
-    aria-label="Karta över bilens position"
-  ></div>
+  <div class="map-wrap">
+    <div
+      id="map"
+      class="map"
+      data-config='{{ map_config|tojson }}'
+      data-car-id="{{ car.id }}"
+      aria-label="Karta över bilens position"
+    ></div>
+    <p class="pin-mode-hint" id="pin-mode-hint" hidden>
+      Tryck på kartan för att placera pin
+    </p>
+  </div>
 
   <p class="map-foot">
     <span class="legend">
       <i class="dot dot-08"></i>08–12
       <i class="dot dot-12"></i>12–16
       <i class="dot dot-18"></i>18–22
+      {% if car.permit_area %}<i class="zone"></i>{{ car.permit_area }}{% endif %}
     </span>
     {% if parking %}
       <a id="open-in-maps" href="#" target="_blank" rel="noreferrer">Öppna i kartapp</a>
@@ -100,55 +106,56 @@
   </p>
 
   <div class="screen-actions">
-    <button type="button" class="button primary" id="park-here">Parkera bilen här</button>
-    {% if parking %}
-      <form method="post" action="/app/avsluta" class="inline"
-            onsubmit="return confirm('Avsluta parkeringen? Positionen blir okänd.')">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <button type="submit" class="quiet">Bilen har flyttats</button>
-      </form>
-    {% endif %}
-    <a class="quiet" href="/historik">Historik</a>
-    <a class="quiet" href="/bilar/{{ car.id }}">Inställningar</a>
+    <div class="actions-links">
+      {% if parking %}
+        <form method="post" action="/app/avsluta" class="inline"
+              onsubmit="return confirm('Avsluta parkeringen? Positionen blir okänd.')">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="quiet">Bilen har flyttats</button>
+        </form>
+      {% endif %}
+      <a class="quiet" href="/historik">Historik</a>
+      <a class="quiet" href="/bilar/{{ car.id }}">Inställningar</a>
+    </div>
+
+    {# Two paths, two buttons (§7.4, D17): the GPS one logs "now", the pin one is for a time
+       the phone cannot vouch for. The pin path starts on the map, not in the sheet. #}
+    <button type="button" class="button primary" id="park-here">
+      Parkera här och nu (GPS)
+    </button>
+    <button type="button" class="button button-secondary" id="place-pin" aria-pressed="false">
+      Placera pin (manuell loggning)
+    </button>
   </div>
 
   <div class="sheet" id="sheet" hidden>
     <div class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
       <button type="button" class="sheet-close" id="sheet-close" aria-label="Stäng">×</button>
 
-      <div class="sheet-step" data-step="start">
-        <h2 id="sheet-title">Parkera bilen</h2>
-        <p class="muted" id="sheet-open-note" hidden></p>
-        <button type="button" class="button" id="use-gps">Använd min position</button>
-        <button type="button" class="button button-secondary" id="use-pin">Logga i efterhand</button>
-        <p class="hint">”Logga i efterhand” sätter en nål på kartan och låter dig välja när bilen parkerades.</p>
-      </div>
+      <p class="muted" id="sheet-open-note" hidden></p>
+      <h2 id="sheet-title">Vilken sida av gatan står bilen på?</h2>
+      <p class="hint" id="position-status"></p>
+      <p class="form-error" id="sheet-error" hidden role="alert"></p>
 
-      <div class="sheet-step" data-step="position" hidden>
-        <h2>Vilken sida av gatan står bilen på?</h2>
-        <p class="hint" id="position-status"></p>
-        <p class="form-error" id="sheet-error" hidden role="alert"></p>
+      <fieldset class="kerb-options" id="kerb-options">
+        <legend class="sr-only">Gatusida</legend>
+      </fieldset>
 
-        <fieldset class="kerb-options" id="kerb-options">
-          <legend class="sr-only">Gatusida</legend>
-        </fieldset>
-
-        <div id="retro-time" hidden>
-          <label class="field">
-            <span>När parkerade du?</span>
-            <input type="datetime-local" id="parked-at" step="60">
-          </label>
-          <div class="chips chips-buttons" id="quick-times">
-            <button type="button" class="pill" data-quick="morning">I morse 08:00</button>
-            <button type="button" class="pill" data-quick="yesterday-evening">Igår 18:00</button>
-            <button type="button" class="pill" data-quick="yesterday-morning">Igår 08:00</button>
-          </div>
-          <p class="hint" id="retro-warning" hidden></p>
+      <div id="retro-time" hidden>
+        <label class="field">
+          <span>När parkerade du?</span>
+          <input type="datetime-local" id="parked-at" step="60">
+        </label>
+        <div class="chips chips-buttons" id="quick-times">
+          <button type="button" class="pill" data-quick="morning">I morse 08:00</button>
+          <button type="button" class="pill" data-quick="yesterday-evening">Igår 18:00</button>
+          <button type="button" class="pill" data-quick="yesterday-morning">Igår 08:00</button>
         </div>
-
-        <p class="hint" id="pin-hint" hidden>Dra nålen på kartan till platsen där bilen står.</p>
-        <button type="button" class="button" id="save-parking" disabled>Spara parkering</button>
+        <p class="hint" id="retro-warning" hidden></p>
       </div>
+
+      <p class="hint" id="pin-hint" hidden>Dra nålen på kartan till platsen där bilen står.</p>
+      <button type="button" class="button" id="save-parking" disabled>Spara parkering</button>
     </div>
   </div>
 </section>

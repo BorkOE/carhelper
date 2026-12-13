@@ -626,12 +626,78 @@ input:focus-visible {
   color: var(--muted);
 }
 
+.map-wrap {
+  position: relative;
+}
+
+/* A little bigger than it was: the map is the instrument for both paths now, and 40vh
+   left the rule lines unreadable on a phone. */
 .map {
-  height: max(250px, 40vh);
+  height: max(320px, 50vh);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   overflow: hidden;
   background: var(--surface-sunken);
+  transition: height 0.2s ease;
+}
+
+/* Fullscreen is a class, not the Fullscreen API: iOS refuses requestFullscreen on
+   anything that is not a video, and this app lives on iPhones as a PWA. */
+/* Compound selector on purpose: Leaflet's own `.leaflet-container` sets position: relative
+   and its stylesheet loads after this one, so a single class would lose. */
+.map.map-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  height: 100dvh;
+  width: 100vw;
+  border: 0;
+  border-radius: 0;
+}
+
+body.map-fullscreen-open {
+  overflow: hidden;
+}
+
+.map-fullscreen-control button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.map-fullscreen .leaflet-control-zoom a,
+.map-fullscreen .map-fullscreen-control button {
+  width: 44px;
+  height: 44px;
+  font-size: 22px;
+}
+
+.pin-mode-hint {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  z-index: 500;
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: rgba(22, 23, 15, 0.88);
+  color: #f2f1e8;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 .leaflet-container {
@@ -652,6 +718,16 @@ input:focus-visible {
   margin: 0;
   color: var(--muted);
   font-size: 12px;
+}
+
+.legend .zone {
+  display: inline-block;
+  width: 18px;
+  height: 8px;
+  margin: 0 5px 0 10px;
+  border-radius: 4px;
+  background: #7c3aed;
+  opacity: 0.55;
 }
 
 .legend .dot {
@@ -683,15 +759,22 @@ input:focus-visible {
   position: sticky;
   bottom: 0;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  flex-direction: column;
   gap: 8px;
   padding: 10px 0 6px;
   background: linear-gradient(to top, var(--bg) 70%, transparent);
 }
 
-.screen-actions .button.primary {
-  flex: 1 1 100%;
+.actions-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 14px;
+}
+
+.screen-actions .button {
+  width: 100%;
 }
 
 /* The logging sheet */
@@ -709,6 +792,20 @@ input:focus-visible {
   display: none;
 }
 
+/* Pin mode: the map must stay readable behind the sheet. The panel keeps a shadow so it
+   still reads as a surface, and only the panel takes touches. */
+.sheet-pin {
+  background: none;
+  pointer-events: none;
+}
+
+.sheet-pin .sheet-panel {
+  pointer-events: auto;
+  /* Leave the top third of the screen to the map: the pin is the thing being confirmed. */
+  max-height: 62dvh;
+  box-shadow: 0 -14px 40px rgba(0, 0, 0, 0.4);
+}
+
 .sheet-panel {
   position: relative;
   display: flex;
@@ -724,17 +821,7 @@ input:focus-visible {
   background: var(--surface);
 }
 
-.sheet-step {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.sheet-step[hidden] {
-  display: none;
-}
-
-.sheet-step h2 {
+.sheet-panel > h2 {
   margin: 0;
   font-size: 20px;
   letter-spacing: -0.01em;

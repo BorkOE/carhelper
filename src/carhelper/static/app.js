@@ -1,9 +1,15 @@
-/* The logging sheet and the status card's live bits (§7.4).
+/* The logging sheet and the two entry paths (§7.4, D17).
  *
- * Two entry paths converge on the same kerb question: "Använd min position" samples the GPS
- * (geolocate.js) and "Logga i efterhand" drops a draggable pin. Save posts to
- * /api/cars/<id>/parkings and reloads /app, where the server renders the new card — one
- * renderer for the card, so the sheet cannot disagree with the page behind it.
+ * Two buttons, two intents:
+ *
+ *  - "Parkera här och nu (GPS)" samples the position (geolocate.js) and opens the kerb
+ *    question with the phone's own fix;
+ *  - "Placera pin (manuell loggning)" arms the map: the page scrolls to it, the next tap
+ *    drops the pin, and only then does the sheet open — with the retro time fields, because
+ *    a hand-placed pin is exactly the case where "now" may not be the truth.
+ *
+ * Saving posts to /api/cars/<id>/parkings and reloads /app, where the server renders the new
+ * card — one renderer, so the sheet cannot disagree with the page behind it.
  */
 (function () {
   "use strict";
@@ -19,8 +25,6 @@
     return document.getElementById(id);
   };
   const sheet = $("sheet");
-  const stepStart = sheet.querySelector('[data-step="start"]');
-  const stepPosition = sheet.querySelector('[data-step="position"]');
   const statusLine = $("position-status");
   const errorBox = $("sheet-error");
   const kerbBox = $("kerb-options");
@@ -30,6 +34,8 @@
   const pinHint = $("pin-hint");
   const saveButton = $("save-parking");
   const openNote = $("sheet-open-note");
+  const placePinButton = $("place-pin");
+  const pinModeHint = $("pin-mode-hint");
 
   const mapApi = window.CarhelperMap.create(mapEl, config);
 
@@ -37,7 +43,7 @@
   let accuracy = null;
   let pickedByHand = false;
   let nearby = null;
-  let dragging = false;
+  let placing = false; // the map is waiting for the tap that drops the pin
 
   // --- small helpers ---------------------------------------------------------------
 
@@ -70,8 +76,6 @@
 
   function openSheet() {
     sheet.hidden = false;
-    stepStart.hidden = false;
-    stepPosition.hidden = true;
     clearError();
     if (config.openParkedAt) {
       openNote.textContent =
@@ -86,13 +90,7 @@
     document.body.classList.remove("sheet-open");
     mapApi.hidePick();
     pickedByHand = false;
-    dragging = false;
-  }
-
-  function askKerb() {
-    stepStart.hidden = true;
-    stepPosition.hidden = false;
-    loadNearby();
+    disarmPin();
   }
 
   async function loadNearby() {
@@ -171,15 +169,13 @@
     kerbBox.appendChild(unsure);
   }
 
-  // --- the two entry paths ---------------------------------------------------------
+  // --- path 1: GPS ------------------------------------------------------------------
 
   async function useGps() {
     mode = "gps";
     pickedByHand = false;
     retroBox.hidden = true;
     pinHint.hidden = false;
-    stepStart.hidden = true;
-    stepPosition.hidden = false;
     clearError();
     statusLine.textContent =
       "Söker GPS i " + config.gpsSampleSeconds + " sekunder — håll still.";
@@ -193,7 +189,7 @@
       });
       accuracy = fix.accuracy;
       mapApi.showPick(fix.lat, fix.lon);
-      mapApi.map.setView([fix.lat, fix.lon], 18);
+      mapApi.focusPoint(fix.lat, fix.lon, 18);
       mapApi.onPickMoved(function () {
         pickedByHand = true;
       });
@@ -202,6 +198,7 @@
         "Position hittad: ±" + Math.round(fix.accuracy) + " m (" + fix.samples + " mätningar)" +
         (shaky ? " — GPS:en är ostadig, flytta nålen om den hamnar fel." : ".");
       await loadNearby();
+      mapApi.focusPoint(fix.lat, fix.lon, 18);
     } catch (error) {
       accuracy = null;
       showError(error.message);
@@ -210,24 +207,74 @@
         // claim an accuracy for — dragging from "roughly right" beats dragging from the
         // middle of the city.
         mapApi.showPick(error.last.lat, error.last.lon);
-        mapApi.map.setView([error.last.lat, error.last.lon], 18);
+        mapApi.focusPoint(error.last.lat, error.last.lon, 18);
       }
-      startPin(true);
+      startPin(true).catch(function (failure) {
+        showError("Något gick fel: " + failure.message);
+      });
     }
   }
 
-  function startPin(keepMessage) {
+  // --- path 2: the pin --------------------------------------------------------------
+
+  function armPin() {
+    if (placing) {
+      disarmPin();
+      return;
+    }
+    placing = true;
+    mapApi.hidePick();
+    pinModeHint.hidden = false;
+    placePinButton.setAttribute("aria-pressed", "true");
+    placePinButton.textContent = "Avbryt placering";
+
+    // The map is the instrument here, so bring it into view first.
+    mapEl.scrollIntoView({ behavior: "smooth", block: "center" });
+    if (mapApi.isFullscreen()) mapApi.setFullscreen(false);
+
+    mapApi.onMapClick(function (lat, lon) {
+      mapApi.offMapClick();
+      placing = false;
+      pinModeHint.hidden = true;
+      placePinButton.setAttribute("aria-pressed", "false");
+      placePinButton.textContent = "Placera pin (manuell loggning)";
+      mapApi.showPick(lat, lon);
+      openSheet();
+      startPin(false, { lat: lat, lon: lon }).catch(function (failure) {
+        showError("Något gick fel: " + failure.message);
+      });
+    });
+  }
+
+  function disarmPin() {
+    if (!placing) return;
+    placing = false;
+    mapApi.offMapClick();
+    pinModeHint.hidden = true;
+    placePinButton.setAttribute("aria-pressed", "false");
+    placePinButton.textContent = "Placera pin (manuell loggning)";
+  }
+
+  async function startPin(keepMessage, point) {
     mode = "pin";
     pickedByHand = true;
+    // In pin mode the map is the evidence: no dimming and a shorter panel, so the pin stays
+    // visible above it while the user answers the kerb question. This also covers the GPS
+    // that failed to get a usable fix.
+    sheet.classList.add("sheet-pin");
+    // The sheet covers the bottom of the screen, so the map has to sit at the top of it —
+    // otherwise the pin lands behind the panel and the user cannot confirm the place.
+    mapEl.scrollIntoView({ behavior: "smooth", block: "start" });
     retroBox.hidden = false;
     pinHint.hidden = false;
-    stepStart.hidden = true;
-    stepPosition.hidden = false;
     saveButton.disabled = false;
 
-    const centre = mapApi.map.getCenter();
-    const point = pick();
-    if (!point) mapApi.showPick(centre.lat, centre.lng);
+    const centre = point || pick() || mapApi.map.getCenter();
+    // A Leaflet LatLng calls it `lng`; the map-click handler passes `lon`. Normalise here
+    // instead of hoping: `undefined` reached showPick once and killed the whole fallback.
+    const centreLon = "lng" in centre ? centre.lng : centre.lon;
+    mapApi.showPick(centre.lat, centreLon);
+    mapApi.focusPoint(centre.lat, centreLon, 18);
     mapApi.onPickMoved(function () {
       pickedByHand = true;
       if (!keepMessage) statusLine.textContent = "Nål flyttad — kontrollera gatusidan.";
@@ -235,18 +282,19 @@
     });
     mapApi.onMapClick(function (lat, lon) {
       mapApi.showPick(lat, lon);
-      mapApi.onPickMoved(function () {
-        loadNearby();
-      });
       loadNearby();
     });
 
-    if (!keepMessage) statusLine.textContent = "Dra nålen till platsen där bilen står.";
+    if (!keepMessage) statusLine.textContent = "Dra nålen dit bilen står, eller tryck på kartan.";
     if (!parkedInput.value) {
       parkedInput.value = localInputValue(new Date());
       parkedInput.max = localInputValue(new Date());
     }
-    loadNearby();
+    await loadNearby();
+    // After the kerbs render the panel is at its full height — now the pin can be placed
+    // in the strip that is actually visible.
+    const final = pick();
+    if (final) mapApi.focusPoint(final.lat, final.lng, 18);
   }
 
   // --- retro time ------------------------------------------------------------------
@@ -348,12 +396,14 @@
   // --- wiring ----------------------------------------------------------------------
 
   const parkHere = $("park-here");
-  if (parkHere) parkHere.addEventListener("click", openSheet);
+  if (parkHere) {
+    parkHere.addEventListener("click", function () {
+      openSheet();
+      useGps();
+    });
+  }
+  if (placePinButton) placePinButton.addEventListener("click", armPin);
   $("sheet-close").addEventListener("click", closeSheet);
-  $("use-gps").addEventListener("click", useGps);
-  $("use-pin").addEventListener("click", function () {
-    startPin(false);
-  });
   saveButton.addEventListener("click", save);
   parkedInput.addEventListener("input", checkRetroWarning);
   document.querySelectorAll("#quick-times [data-quick]").forEach(function (button) {
@@ -372,9 +422,4 @@
       ? "https://maps.apple.com/?daddr=" + config.lat + "," + config.lon
       : "https://www.google.com/maps/dir/?api=1&destination=" + config.lat + "," + config.lon;
   }
-
-  const dragged = function () {
-    dragging = true;
-  };
-  mapApi.map.on("dragstart", dragged);
 })();

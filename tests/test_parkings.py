@@ -698,6 +698,49 @@ def test_rules_geojson_is_viewport_scoped(geo_admin: TestClient, car_with_permit
     assert far_away.json()["features"] == []
 
 
+def test_the_permit_layer_draws_only_the_cars_own_area(
+    geo_admin: TestClient, car_with_permit: cars.Car
+) -> None:
+    """The boendeparkering band (§7.3): only sections whose codes include the car's."""
+    response = geo_admin.get(
+        f"/api/cars/{car_with_permit.id}/rules/geojson"
+        "?bbox=12.9700,55.5990,12.9800,55.6050&layer=permit"
+    )
+    assert response.status_code == 200
+    collection = response.json()
+    assert collection["type"] == "FeatureCollection"
+    assert collection["features"], "the fixture has GK-Z sections at this point"
+    for feature in collection["features"]:
+        assert feature["geometry"]["type"] == "MultiLineString"
+        assert "GK-Z" in feature["properties"]["areas"]
+        assert feature["properties"]["colour"] == "#7c3aed"
+
+
+def test_a_car_without_a_permit_gets_an_empty_zone(
+    geo_admin: TestClient, car_without_permit: cars.Car
+) -> None:
+    response = geo_admin.get(
+        f"/api/cars/{car_without_permit.id}/rules/geojson"
+        "?bbox=12.9700,55.5990,12.9800,55.6050&layer=permit"
+    )
+    assert response.status_code == 200
+    assert response.json()["features"] == []
+
+
+def test_an_unknown_layer_is_refused(geo_admin: TestClient, car_with_permit: cars.Car) -> None:
+    response = geo_admin.get(
+        f"/api/cars/{car_with_permit.id}/rules/geojson?bbox=12.97,55.599,12.98,55.605&layer=limits"
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_layer"
+
+
+def test_the_legend_names_the_permit_area(geo_admin: TestClient, car_with_permit: cars.Car) -> None:
+    body = geo_admin.get("/app").text
+    assert 'class="zone"' in body
+    assert "GK-Z" in body
+
+
 def test_rules_geojson_rejects_a_broken_bbox(
     geo_admin: TestClient, car_with_permit: cars.Car
 ) -> None:
@@ -742,10 +785,27 @@ def test_app_page_renders_the_card_and_the_map(
     body = page.text
     assert "Flytta senast" in body
     assert 'id="map"' in body
-    assert "Parkera bilen här" in body
     assert "Bilen har flyttats" in body
     assert "leaflet.js" in body
     assert "Historik" in body
+
+
+def test_the_app_page_offers_both_logging_paths(
+    geo_admin: TestClient, car_with_permit: cars.Car
+) -> None:
+    """Two buttons under the map (§7.4): GPS for "now", the pin for a remembered time."""
+    page = geo_admin.get("/app")
+    assert page.status_code == 200
+    body = page.text
+    assert 'id="park-here"' in body
+    assert "Parkera här och nu (GPS)" in body
+    assert 'id="place-pin"' in body
+    assert "Placera pin (manuell loggning)" in body
+    assert 'aria-pressed="false"' in body
+    assert "Tryck på kartan för att placera pin" in body
+    # the old two-step sheet is gone: the sheet is the kerb question itself
+    assert 'id="use-gps"' not in body
+    assert 'id="use-pin"' not in body
 
 
 def test_app_page_shows_illegal_now(geo_admin: TestClient, car_with_permit: cars.Car) -> None:

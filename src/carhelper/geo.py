@@ -191,6 +191,41 @@ def section_candidates(
     return tuple(hits)
 
 
+def sections_in_bbox(
+    conn: sqlite3.Connection,
+    *,
+    min_lon: float,
+    min_lat: float,
+    max_lon: float,
+    max_lat: float,
+    area_code: str | None = None,
+    limit: int = 600,
+) -> list[sqlite3.Row]:
+    """Parkeringsavgifter sections inside a viewport, optionally only one permit area.
+
+    ``area_code`` filters on the canonical code list (``["GK-Z"]``), which is what lets the
+    map draw "here your boendeparkering is valid" as a band instead of a guess. The rtree
+    bounds the work; the code filter is a LIKE on a short JSON array, cheap at this size.
+    """
+    if _has_rtree(conn, "park_sections"):
+        sql = (
+            "SELECT r.* FROM park_sections_rtree t JOIN park_sections r ON r.id = t.id"
+            " WHERE t.min_lon <= ? AND t.max_lon >= ? AND t.min_lat <= ? AND t.max_lat >= ?"
+        )
+    else:  # pragma: no cover - every database carhelper creates has the rtree
+        sql = (
+            "SELECT r.* FROM park_sections r"
+            " WHERE r.min_lon <= ? AND r.max_lon >= ? AND r.min_lat <= ? AND r.max_lat >= ?"
+        )
+    params: list[object] = [max_lon, min_lon, max_lat, min_lat]
+    if area_code:
+        sql += " AND r.area_codes LIKE ?"
+        params.append(f'%"{area_code}"%')
+    sql += " ORDER BY r.id LIMIT ?"
+    params.append(limit)
+    return list(conn.execute(sql, params).fetchall())
+
+
 def miljo_in_bbox(
     conn: sqlite3.Connection,
     *,

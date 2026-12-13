@@ -47,6 +47,10 @@ CAR_COOKIE_MAX_AGE = 365 * 24 * 3600
 # The map layer's colour scheme mirrors Malmö's own map (§7.3): the window is the key.
 WINDOW_COLOURS = {(8, 12): "#2f8f4e", (12, 16): "#2b6cb0", (18, 22): "#b3261e"}
 
+# The car's own boendeparkering. Violet on purpose: none of the three ban colours can be
+# confused with it, and it reads as a zone rather than a rule.
+ZONE_COLOUR = "#7c3aed"
+
 
 # --- helpers ------------------------------------------------------------------------
 
@@ -893,8 +897,15 @@ async def rules_nearby(request: Request, car_id: int, lat: float, lon: float) ->
 
 
 @router.get("/api/cars/{car_id}/rules/geojson")
-async def rules_geojson(request: Request, car_id: int, bbox: str) -> Any:
-    """The miljöparkering lines inside a viewport, for the Leaflet layer."""
+async def rules_geojson(request: Request, car_id: int, bbox: str, layer: str = "miljo") -> Any:
+    """One vector layer inside a viewport, for the Leaflet map.
+
+    ``layer=miljo`` (default) is the miljöparkering rules; ``layer=permit`` is the car's own
+    boendeparkering area — the street sections where its permit code applies, so the map can
+    show "you may stand here" instead of making the user guess.
+    """
+    if layer not in {"miljo", "permit"}:
+        return api_error("invalid_layer", "layer ska vara miljo eller permit.", 422)
     user = current_user(request)
     settings = _settings(request)
     try:
@@ -903,6 +914,45 @@ async def rules_geojson(request: Request, car_id: int, bbox: str) -> Any:
         return api_error("invalid_bbox", "bbox ska vara minLon,minLat,maxLon,maxLat.", 422)
     if not (-180 <= min_lon < max_lon <= 180 and -90 <= min_lat < max_lat <= 90):
         return api_error("invalid_bbox", "bbox ligger utanför kartan.", 422)
+
+    if layer == "permit":
+        with closing(connect(settings)) as conn:
+            car = car_for_member(conn, car_id, user)
+            if not car.permit_area:
+                return JSONResponse(
+                    {"type": "FeatureCollection", "features": []},
+                    headers={"Cache-Control": "private, max-age=60"},
+                )
+            sections = geo.sections_in_bbox(
+                conn,
+                min_lon=min_lon,
+                min_lat=min_lat,
+                max_lon=max_lon,
+                max_lat=max_lat,
+                area_code=car.permit_area,
+            )
+        return JSONResponse(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "geometry": {
+                            "type": "MultiLineString",
+                            "coordinates": json.loads(row["geom"]),
+                        },
+                        "properties": {
+                            "gid": row["gid"],
+                            "taxa": row["taxa"],
+                            "areas": json.loads(row["area_codes"]),
+                            "colour": ZONE_COLOUR,
+                        },
+                    }
+                    for row in sections
+                ],
+            },
+            headers={"Cache-Control": "private, max-age=60"},
+        )
 
     with closing(connect(settings)) as conn:
         car_for_member(conn, car_id, user)
