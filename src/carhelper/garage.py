@@ -21,10 +21,11 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import cars, geo, invites, members, notifications, parkings, sv
 from .config import Settings
-from .db import connect
+from .db import connect, utc_iso
 from .users import User
 from .web import (
     api_error,
@@ -692,7 +693,7 @@ async def end_parking_page(request: Request) -> Any:
 
 
 @router.get("/historik", response_class=HTMLResponse)
-async def history_page(request: Request) -> Any:
+async def history_page(request: Request, rattad: str | None = None) -> Any:
     user = current_user(request)
     settings = _settings(request)
     now = datetime.now(UTC)
@@ -700,6 +701,9 @@ async def history_page(request: Request) -> Any:
         car = cars.selected(conn, user.id, request.cookies.get(CAR_COOKIE))
         rows = parkings.history(conn, car.id, limit=100) if car else []
         missed = notifications.missed(conn, [row["id"] for row in rows]) if rows else set()
+        corrected = parkings.corrected_ids(conn, [row["id"] for row in rows]) if rows else set()
+        role = cars.role_of(conn, car.id, user.id) if car else None
+        can_correct = bool(user.is_admin or role == cars.ROLE_OWNER)
 
     entries = []
     for row in rows:
@@ -724,9 +728,113 @@ async def history_page(request: Request) -> Any:
                 "open": row["ended_at"] is None,
                 "late": bool(deadline) and deadline < (ended or now),
                 "missed": row["id"] in missed,
+                "corrected": row["id"] in corrected,
+                "parked_input": datetime.fromisoformat(row["parked_at"])
+                .astimezone(settings.tz)
+                .strftime("%Y-%m-%dT%H:%M"),
+                "deadline_input": deadline.astimezone(settings.tz).strftime("%Y-%m-%dT%H:%M")
+                if deadline
+                else "",
             }
         )
-    return render(request, "history.html", user=user, car=car, entries=entries)
+    return render(
+        request,
+        "history.html",
+        user=user,
+        car=car,
+        entries=entries,
+        can_correct=can_correct,
+        rattad=str(rattad or ""),
+    )
+
+
+@router.post("/historik/{parking_id}/rattelse")
+async def correct_parking_page(request: Request, parking_id: int) -> Any:
+    """The escape hatch, as a form (§7.7). Owner of the car or admin."""
+    actor = current_user(request)
+    settings = _settings(request)
+    form = await request.form()
+    require_form_csrf(request, form.get("csrf_token"))
+    now = _now()
+
+    with closing(connect(settings)) as conn:
+        parking = parkings.get(conn, parking_id)
+        if parking is None:
+            raise StarletteHTTPException(status_code=404, detail="Parkeringen finns inte.")
+        car_for_owner(conn, parking.car_id, actor)
+        try:
+            parkings.correct(
+                conn,
+                parking_id,
+                actor_id=actor.id,
+                now=now,
+                comment=str(form.get("comment") or ""),
+                settings=settings,
+                parked_at=_parse_parked_at(form.get("parked_at"), settings, now=now),
+                lat=_as_float(form.get("lat")),
+                lon=_as_float(form.get("lon")),
+                deadline_at=_parse_parked_at(form.get("deadline_at"), settings, now=now)
+                if form.get("deadline_at")
+                else None,
+            )
+        except parkings.AfterNextParking as exc:
+            raise StarletteHTTPException(status_code=409, detail=str(exc)) from exc
+        except parkings.ParkingError as exc:
+            raise StarletteHTTPException(status_code=409, detail=str(exc)) from exc
+    return RedirectResponse("/historik?rattad=1", status_code=303)
+
+
+@router.post("/api/parkings/{parking_id}/correct")
+async def correct_parking(request: Request, parking_id: int) -> Any:
+    actor = current_user(request)
+    settings = _settings(request)
+    body = await json_body(request)
+    now = _now()
+
+    with closing(connect(settings)) as conn:
+        parking = parkings.get(conn, parking_id)
+        if parking is None:
+            return api_error("not_found", "Parkeringen finns inte.", 404)
+        car_for_owner(conn, parking.car_id, actor)
+        try:
+            updated = parkings.correct(
+                conn,
+                parking_id,
+                actor_id=actor.id,
+                now=now,
+                comment=str(body.get("comment") or ""),
+                settings=settings,
+                parked_at=_parse_parked_at(body.get("parked_at"), settings, now=now)
+                if body.get("parked_at")
+                else None,
+                lat=_as_float(body.get("lat")),
+                lon=_as_float(body.get("lon")),
+                deadline_at=_parse_parked_at(body.get("deadline_at"), settings, now=now)
+                if body.get("deadline_at")
+                else None,
+                section_gid=int(body["section_gid"]) if body.get("section_gid") else None,
+                chosen_gids=tuple(int(gid) for gid in body.get("chosen_gids") or ()),
+            )
+        except parkings.BeforeOpenParking as exc:
+            return JSONResponse(
+                {
+                    "error": {"code": "before_previous_parking", "message": str(exc)},
+                    "parked_at": utc_iso(exc.parked_at),
+                    "previous_parked_at": utc_iso(exc.open_parked_at),
+                },
+                status_code=409,
+            )
+        except parkings.AfterNextParking as exc:
+            return JSONResponse(
+                {
+                    "error": {"code": "after_next_parking", "message": str(exc)},
+                    "following_parked_at": utc_iso(exc.following),
+                },
+                status_code=409,
+            )
+        except parkings.ParkingError as exc:
+            return api_error("invalid_correction", str(exc), 422)
+    return JSONResponse(updated.as_json(tz=settings.tz))
 
 
 # --- the map's data (§7.3) ----------------------------------------------------------

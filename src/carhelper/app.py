@@ -32,7 +32,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Match
 
-from . import __version__, account, auth, garage, worker
+from . import __version__, account, admin, auth, garage, worker
 from .config import Settings
 from .db import connect, init_db
 from .security import (
@@ -52,6 +52,25 @@ TEMPLATES_DIR = PACKAGE_DIR / "templates"
 STATIC_DIR = PACKAGE_DIR / "static"
 
 log = logging.getLogger("carhelper")
+
+# Swedish defaults for the statuses the framework raises on its own (§7.8: error pages are
+# part of the product, and "Not Found" is not Swedish).
+STATUS_TEXT = {
+    400: "Förfrågan gick inte att läsa.",
+    403: "Du har inte behörighet hit.",
+    404: "Sidan finns inte.",
+    405: "Den här sidan tar inte emot den sortens förfrågan.",
+    410: "Länken har gått ut.",
+    422: "Något i förfrågan stämmer inte.",
+    429: "För många förfrågningar — vänta en stund.",
+    500: "Något gick fel på servern.",
+}
+STATUS_HINTS = {
+    404: "Kanske ligger den under en annan bil, eller så har den flyttats.",
+    403: "Be ägaren om åtkomst om du ska komma åt den här bilen.",
+    409: "Ladda om sidan och försök igen.",
+    410: "Skapa en ny inbjudan från bilsidan.",
+}
 
 CSRF_MAX_AGE = 30 * 24 * 3600
 
@@ -259,7 +278,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # {"detail": …} body would leak through).
     @app.exception_handler(StarletteHTTPException)
     async def handle_http_exception(request: Request, exc: StarletteHTTPException) -> Response:
-        detail = exc.detail if isinstance(exc.detail, str) else "Något gick fel"
+        detail = exc.detail if isinstance(exc.detail, str) else ""
+        if not detail or detail == "Not Found":
+            detail = STATUS_TEXT.get(exc.status_code, "Något gick fel.")
         if wants_json(request):
             return JSONResponse(
                 {"error": {"code": str(exc.status_code), "message": detail}},
@@ -271,6 +292,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "error.html",
             status=exc.status_code,
             message=detail,
+            hint=STATUS_HINTS.get(exc.status_code),
             status_code=exc.status_code,
         )
 
@@ -286,8 +308,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return render(request, "error.html", status=500, message=message, status_code=500)
 
     app.include_router(account.router)
+    app.include_router(admin.router)
     app.include_router(auth.router)
     app.include_router(garage.router)
+
+    @app.get("/manifest.webmanifest", include_in_schema=False)
+    async def webmanifest() -> Response:
+        """Served from the root so the manifest's scope is "/" — from /static/ it would be
+        /static/, and a start_url outside the scope is ignored by the browser."""
+        return FileResponse(
+            STATIC_DIR / "manifest.webmanifest",
+            media_type="application/manifest+json",
+            headers={"Cache-Control": "no-cache"},
+        )
 
     @app.get("/sw.js", include_in_schema=False)
     async def service_worker() -> Response:

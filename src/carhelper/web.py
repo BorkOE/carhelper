@@ -22,9 +22,10 @@ from .security import csrf_matches
 from .users import User
 
 # Reachable without a session. `/` is public because it only decides where to send you.
-# `/sw.js` is public because the service worker is fetched as a root asset (its scope is its
-# directory) — it contains no data, only the push/click plumbing.
-PUBLIC_PATHS = frozenset({"/", "/login", "/healthz", "/sw.js"})
+# `/sw.js` and `/manifest.webmanifest` are public because both must be served from the
+# root (a service worker's scope and a manifest's scope are their directories) and neither
+# contains data — only the push plumbing and the app's name and icons.
+PUBLIC_PATHS = frozenset({"/", "/login", "/healthz", "/sw.js", "/manifest.webmanifest"})
 PUBLIC_PREFIXES = ("/static/",)
 
 # Anything else that exists as a route must start with one of these. Adding a screen in a

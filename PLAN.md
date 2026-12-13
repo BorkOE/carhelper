@@ -833,8 +833,9 @@ carhelper/
 │   ├── web.py                 # route classification, render(), car authorisation
 │   ├── parkings.py            # logging, ending, history, the §9.4 card, recompute
 │   ├── notifications.py       # scheduling, claim, fan-out (§9.6)
-│   ├── account.py             # /installningar + push subscribe + test send
-│   ├── feedback.py
+│   ├── account.py             # /installningar, /feedback, push subscribe, test send
+│   ├── admin.py               # dashboard, /admin/data, inbox, admin JSON, ingest queue
+│   ├── feedback.py            # the feedback data layer
 │   ├── geo.py                 # projection, point-segment, candidate + bbox queries
 │   ├── rules.py               # area-code normaliser, rule matching, next-ban
 │   ├── deadlines.py           # pure deadline engine (§9.1)
@@ -843,12 +844,13 @@ carhelper/
 │   ├── worker.py              # tick loop (§9.6), geodata refresh + recompute
 │   ├── cli.py                 # create-admin, create-car, ingest, worker, deadline-table
 │   ├── notify/{__init__,messages,webpush,email}.py   # whatsapp is phase 9
-│   ├── templates/             # base, login, app, history, settings, feedback, admin/*
-│   └── static/                # app.js, map.js, geolocate.js, notify.js, sw.js, style.css, leaflet/ (1.9.4, BSD-2), icons
+│   ├── templates/             # base, login, app, history, settings, feedback, admin*, error
+│   └── static/                # app.js, map.js, geolocate.js, notify.js, sw.js, manifest.webmanifest, style.css, leaflet/, icons/
 ├── tests/
 │   ├── fixtures/mini_miljo.geojson, mini_parkavg.geojson, area_codes.json
 │   └── test_{deadlines,rules,geo,ingest,auth,api,cars,parkings,notifications}.py
 ├── tools/build_fixtures.py    # regenerates the committed mini fixtures (never in CI)
+├── tools/make_icons.py        # draws the PWA icons (stdlib only)
 └── docs/DATA.md               # dataset facts, quirks, refresh + licence notes
 ```
 
@@ -872,7 +874,7 @@ Status table (update on every commit that completes a phase):
 | 4 | Cars, membership, invitations | **done** |
 | 5 | Parking log flow + map UI | **done** |
 | 6 | Notifications + worker | **done** |
-| 7 | Feedback, admin dashboard, PWA polish | todo |
+| 7 | Feedback, admin dashboard, PWA polish | **done** |
 | 8 | Deploy to Pi + proxy + backups | todo |
 | 9 | Optional extensions (WhatsApp, payments, labels) | todo |
 
@@ -1092,20 +1094,29 @@ for the test car — `2026-12-19T18:00` — because the default car carries a 7-
 
 **Goal:** the app is operable by its admin and installable, with the data's health visible.
 
-- [ ] Feedback page + admin inbox (unread count, resolve).
-- [ ] Admin dashboard: dataset age per dataset, feature counts, last ingest result + data-quality warnings,
+**Status: done (2026-12-13).** Checked against a real ingest (2 279 + 3 403 features): 14/14 scripted checks for
+feedback and the dashboard, 17/17 for the ingest queue, the correction path and the manifest; the queued refresh
+really ran (`--once --ingest` → queued ingest: ok in 3.1 s, `load_version` 1, `ingest_ok` event) and the data page
+shows "lyckades" with the request cleared. In a 390×844 browser: the dashboard, `/admin/data` with labelled mobile
+tables, the inbox, the install hint, `Page.getInstallabilityErrors: []` and the manifest parsed with no errors.
+391 tests; `admin.py` 91 %, `feedback.py` 97 %, `account.py` 90 %.
+
+- [x] Feedback page + admin inbox (unread count, resolve).
+- [x] Admin dashboard: dataset age per dataset, feature counts, last ingest result + data-quality warnings,
       DB size, uptime, cars and their open parkings, last 20 events.
-- [ ] `/admin/data`: "Uppdatera nu" (queues ingest), last error text, load version history.
-- [ ] Manual correction for a parking (admin/owner): rule set, deadline override, **and** the parked time/position,
+- [x] `/admin/data`: "Uppdatera nu" (queues ingest), last error text, load version history.
+- [x] Manual correction for a parking (admin/owner): rule set, deadline override, **and** the parked time/position,
       each with a mandatory comment and an audit row — the escape hatch when geodata is wrong or a pin was
       dropped in the wrong place. Corrections stay bound by invariant 16 (never before the previous parking).
-- [ ] PWA: `manifest.webmanifest` (name `Vart fan är bilen?!`, short_name `Bilen`, theme colour, 192/512
+- [x] PWA: `manifest.webmanifest` (name `Vart fan är bilen?!`, short_name `Bilen`, theme colour, 192/512
       icons), install prompt hint, `apple-mobile-web-app-*` meta.
-- [ ] Empty states and error pages in Swedish (404, 500 with request id).
+- [x] Empty states and error pages in Swedish (404, 500 with request id).
 
 **Acceptance:** feedback submitted on a phone shows in `/admin/feedback` and can be resolved; the dashboard
 shows dataset age matching `dataset_meta.fetched_at`; the app installs to the iOS home screen with the correct
-name and icon; a manual override is visible in the parking card and in history with its comment.
+name and icon; a manual override is visible in the parking card and in history with its comment. *(The first
+three verified here, including Chrome's own installability check; installing on a physical iPhone is phase 8's
+device check.)*
 
 ### Phase 8 — Deploy to the Pi
 
@@ -1245,6 +1256,15 @@ still fire exactly once; `dataset_meta.fetched_at` advances within 24 h without 
 | 2026-12-13 | 6 | The push payload carries `{title, body, url, tag}` and `sw.js` only handles `push`+`notificationclick` (no offline cache) | A cached app shell would show a deadline that may already be stale — the one number that must always be the server's. The manifest and any caching are phase 7 | `static/sw.js` |
 | 2026-12-13 | 6 | `[hidden] { display: none !important }` in `style.css` | `button { display: inline-flex }` beat the UA rule, so a hidden button stayed on screen (caught in the 390×844 check) | `style.css` |
 | 2026-12-13 | 6 | `notify/messages.py` takes scalars, not a `Parking` | `parkings.py` imports it for the card's reason labels; a dataclass there would have made the import cycle real | §11 |
+| 2026-12-13 | 7 | All admin screens and `/api/admin/*` moved from `auth.py` to a new `admin.py` | The dashboard, the ingest queue and the inbox are a domain, not part of identity; `auth.py` is now login/logout/password only. URLs unchanged, so nothing else moved | §11 |
+| 2026-12-13 | 7 | Feedback's category is a `[Fel]`/`[Idé]`/`[Annat]` prefix in `body`, not a column | §12 forbids new tables and the schema is fixed; a prefix is searchable, visible and costs no migration. `feedback.parse()` splits it back out | `feedback.py` |
+| 2026-12-13 | 7 | "Uppdatera nu" **queues**: `schema_meta.ingest_requested_at` is set, the worker does the fetch | An ingest takes seconds and does network I/O; holding an HTTP request open for it invites timeouts and half-finished loads. The button is honest about it ("arbetaren tar den inom en minut") and the result lands on the same page | `admin.request_ingest`, `worker.run_requested_ingest` |
+| 2026-12-13 | 7 | A correction rewrites the snapshot **and** writes the before/after to `events` | D5 says the snapshot is what the user saw; a correction that leaves no trace would rewrite history silently. The event detail carries the comment plus a JSON diff | `parkings.correct` |
+| 2026-12-13 | 7 | A correction past the *next* parking is a 409 with its own code, like one before the previous | Otherwise the timeline would have two overlapping parkings and invariant 16 only guards one side | `AfterNextParking`, `after_next_parking` |
+| 2026-12-13 | 7 | `manifest.webmanifest` and `sw.js` are served from the **root** (public), not `/static/` | Both have "scope" semantics tied to their directory: a manifest at `/static/` cannot start at `/app`, and a worker's scope would be `/static/` too | `app.py`, `web.PUBLIC_PATHS` |
+| 2026-12-13 | 7 | Icons are generated by `tools/make_icons.py` (stdlib PNG writer, 4× supersampled) | No image dependency, no binary blobs of unknown provenance, and the mark can be re-drawn by changing numbers | `tools/make_icons.py`, `static/icons/` |
+| 2026-12-13 | 7 | Framework error messages are translated (`STATUS_TEXT`), not left as "Not Found" | §7.8: the error page is part of the product. Our own handlers already spoke Swedish; only the routing misses did not | `app.py` |
+| 2026-12-13 | 7 | The dashboard's "data-quality warnings" are the feature count, the sha and the load version | The ingest already refuses to load a dataset below the feature floor (`IngestError` → the error text on `/admin/data`), so a quality problem is either visible as a count or as a failed load — a separate warning channel would be a second way to say the same thing | `admin.dataset_health` |
 
 ---
 
@@ -1262,6 +1282,7 @@ still fire exactly once; `dataset_meta.fetched_at` advances within 24 h without 
 | 2026-12-13 | Phase 4 done: `cars.py` (create with the owner row in one transaction, list, update/archive, the `car` cookie resolved against membership), `members.py` (add/resurrect, revoke with the last-owner guard, `promote_owner` + `transfer_owner`), `invites.py` (32-byte token, hash-only storage, 14-day expiry, idempotent accept, 410/409 rules, owner-invites transfer), `garage.py` (pages `/bilar`, `/bilar/<id>`, `/inbjudan/<token>` with server-rendered forms **and** §10's JSON routes, plus `POST /api/cars/{id}/owner`), `db.transaction()` helper, `web.car_for_member`/`car_for_owner` (404/403 per invariant 20), `/inbjudan` added to the protected prefixes, `cli.py create-car`, three templates, 284 tests; verified over real HTTP 18/18 and at 390 × 844. |
 | 2026-12-13 | Phase 5 done: `parkings.py` (rule-set selection with confirmed/conservative confidence, permit detection per car, deadline + `parking_rules` snapshot + `events` in one transaction, supersede-at-the-new-time, end/history, the §9.4 card as data), `geo.miljo_in_bbox`, `sv.py` (Swedish dates/countdowns), `garage.py` gained `/app`, `/app/avsluta`, `/historik`, `rules/nearby`, `rules/geojson`, `POST .../parkings`, `POST /api/parkings/{id}/end`, `.../history`, and a `state` that now carries deadline + rules + card; Leaflet 1.9.4 vendored, `map.js`/`geolocate.js`/`app.js`, the logging sheet with both paths, the status card, history page, map settings; 327 tests. Two live-run findings fixed (UTC→local deadline, pin fallback). |
 | 2026-12-13 | Phase 6 done: `notifications.py` (schedule with the `logged_at` filter and the `warnings_skipped` event, claim, fan-out per member and channel, expire, cancel), `notify/{__init__,messages,webpush,email}.py`, `worker.py` (tick, geodata refresh + recompute, loop, `--once/--now/--ingest/--json`), `parkings.recompute_open`, `users.notify_*` + `set_contact`, `account.py` (`/installningar`, push subscribe/unsubscribe, test send), `templates/settings.html`, `static/notify.js`, `static/sw.js` at `/sw.js`, the `missad påminnelse` chip in history, `[hidden]` fix; 362 tests. Live: 22/22 with a real SMTP server and a local push endpoint (encrypted POST received). |
+| 2026-12-13 | Phase 7 done: `admin.py` (dashboard data + `/admin`, `/admin/anvandare`, `/admin/data`, `/admin/feedback`, the admin JSON moved here, the ingest queue in `schema_meta`), `feedback.py`, `account.feedback_*` + `/api/feedback`, `parkings.evaluate` (extracted) and `parkings.correct` + `corrected_ids`, `AfterNextParking`, the correction form in history, `manifest.webmanifest` + generated icons at `/manifest.webmanifest`, the install hint, `apple-mobile-web-app-*`, Swedish `STATUS_TEXT`/`STATUS_HINTS`, `.table-stacked` mobile labels; 391 tests. Live: 14/14 + 17/17 checks, real queued ingest ok, Chrome installability clean. |
 
 ---
 

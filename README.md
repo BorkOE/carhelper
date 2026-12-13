@@ -4,8 +4,9 @@ En app för några bilar och människorna som delar dem: var står bilen, vem fl
 **när måste den flyttas** för att slippa bot? Man blir inbjuden till en bil och ser bara de bilar man
 tillhör.
 
-**Status: fas 6 klar** — appen gör sitt jobb: karta, loggning av parkering (GPS eller nål + tid), nedräkning
-till senast lagliga tid, historik och de två påminnelserna (push + e-post, en gång, även efter omstart).
+**Status: fas 7 klar** — appen gör sitt jobb: karta, loggning av parkering (GPS eller nål + tid), nedräkning
+till senast lagliga tid, historik, de två påminnelserna (push + e-post, en gång, även efter omstart), en adminvy
+med datans hälsa, feedback och rättelse av felaktiga parkeringar. Den går att installera på hemskärmen.
 Planen — beslut, research, faser — ligger i [`PLAN.md`](PLAN.md); den ursprungliga idén i [`design.md`](design.md);
 datakällor och egenheter i [`docs/DATA.md`](docs/DATA.md).
 
@@ -85,6 +86,11 @@ genererar en. Testerna bygger sin egen `Settings` och rör aldrig repots `.env`.
   `pending` i `notification_deliveries`), för dubbelskick är värre.
 - Varningar som skulle ha gått före `logged_at` skapas aldrig (invariant 18); parkeringen får en
   `warnings_skipped`-händelse i stället, så tystnaden går att förklara i efterhand.
+- En manuell rättelse skriver om ögonblicksbilden **och** lämnar en `parking_corrected`-händelse med kommentar
+  och före/efter för varje fält. Den som rättar får inte tyst skriva om historien; invariant 16 gäller även
+  efteråt (aldrig före parkeringen innan eller efter den som kom näst).
+- Fel som ramverket själv reser (404, 405, 429) får svensk text ur `STATUS_TEXT`, inte "Not Found" — felsidan
+  är en del av produkten.
 - JSON-fel är alltid `{"error": {"code": …, "message": "<svensk text>"}}` via `web.api_error()`; sidor renderas
   via `web.render()` så att användare, CSRF-token och version alltid finns i kontexten.
 - CSRF: formulär skickar `csrf_token` som dolt fält (handlern verifierar), `/api/*` skickar `X-CSRF-Token`.

@@ -22,6 +22,12 @@
 {% endblock %}
 
 {% block content %}
+{# Shown only when the page runs in a browser tab: iOS gives Web Push exclusively to the
+   installed app, so this is the difference between "notiser funkar inte" and a hint (§7.8). #}
+<p class="install-hint" id="install-hint" hidden>
+  <a href="/installningar">Lägg appen på hemskärmen</a> för att få notiser innan tiden är ute.
+</p>
+
 {% if not car %}
 <section class="stack">
   <p class="eyebrow">
@@ -150,6 +156,17 @@
 {% endblock %}
 
 {% block scripts %}
+<script>
+  (function () {
+    const hint = document.getElementById("install-hint");
+    if (!hint) return;
+    const installed = window.matchMedia("(display-mode: standalone)").matches
+      || window.matchMedia("(display-mode: fullscreen)").matches
+      || navigator.standalone === true;
+    hint.hidden = installed;
+  })();
+</script>
+
 {% if car %}
 <script src="/static/leaflet/leaflet.js"></script>
 <script src="/static/geolocate.js"></script>

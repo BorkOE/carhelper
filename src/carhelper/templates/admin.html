@@ -16,20 +16,141 @@
 
   <div class="card">
     <p>
-      {{ user_count }} konto{{ "" if user_count == 1 else "n" }}, varav
-      {{ admin_count }} admin{{ "" if admin_count == 1 else "s" }}.
+      {{ dashboard.user_count }} konto{{ "" if dashboard.user_count == 1 else "n" }}, varav
+      {{ dashboard.admin_count }} admin{{ "" if dashboard.admin_count == 1 else "s" }}.
+      Databasen är {{ dashboard.db_megabytes }}.
     </p>
     <div class="row">
       <a class="button" href="/admin/anvandare">Användare</a>
+      <a class="button button-secondary" href="/admin/data">Data</a>
+      <a class="button button-secondary" href="/admin/feedback">
+        Feedback{% if dashboard.feedback_open %} ({{ dashboard.feedback_open }}){% endif %}
+      </a>
       <a class="button button-secondary" href="/app">Tillbaka</a>
     </div>
   </div>
 
-  <div class="card">
-    <p class="badge">Fas 7</p>
-    <p class="muted">
-      Datasetens ålder, inläsningsresultat, databasstorlek och feedbackinkorgen hamnar här i fas 7.
+  {# --- the data's health (§7.7) -------------------------------------------------- #}
+  <div class="panel">
+    <h2>Regeldata</h2>
+    <table class="table table-stacked">
+      <thead>
+        <tr><th>Datamängd</th><th>Objekt</th><th>Version</th><th>Hämtad</th></tr>
+      </thead>
+      <tbody>
+        {% for set in dashboard.datasets %}
+          <tr>
+            <td data-label="Datamängd">{{ set.name }}</td>
+            <td data-label="Objekt">{{ set.feature_count }}</td>
+            <td data-label="Version">{{ set.load_version }}</td>
+            <td data-label="Hämtad">
+              {{ set.fetched_age_hours | round(0) | int }} tim sedan
+              {% if set.is_stale %}<span class="tag tag-danger">gammal</span>{% endif %}
+            </td>
+          </tr>
+        {% else %}
+          <tr><td colspan="4" class="dimmed">Ingen data inläst ännu — kör <code>make ingest</code>.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    <p class="dimmed">
+      {% if dashboard.ingest.queued %}
+        Uppdatering köad — arbetaren tar den inom en minut.
+      {% elif dashboard.ingest.last_at %}
+        Senaste inläsning {{ dashboard.ingest.last_at[:16] | replace("T", " ") }}
+        ({{ "lyckades" if dashboard.ingest.last_status == "ok" else "misslyckades" }}).
+      {% else %}
+        Ingen inläsning har körts från appen ännu.
+      {% endif %}
     </p>
+    {% if dashboard.ingest.last_error %}
+      <p class="form-error">{{ dashboard.ingest.last_error }}</p>
+    {% endif %}
+
+    <form method="post" action="/admin/data" class="row">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="button-secondary" {% if dashboard.ingest.queued %}disabled{% endif %}>
+        Uppdatera nu
+      </button>
+    </form>
   </div>
+
+  {# --- cars ---------------------------------------------------------------------- #}
+  <div class="panel">
+    <h2>Bilar</h2>
+    {% if dashboard.cars %}
+      <ul class="plain-list">
+        {% for car in dashboard.cars %}
+          <li>
+            <strong>{{ car.name }}</strong>
+            <span class="dimmed">· {{ car.member_count }} medlem{{ "" if car.member_count == 1 else "mar" }}</span>
+            {% if car.open_since %}
+              <span class="dimmed">· parkerad sedan {{ car.open_since[:16] | replace("T", " ") }}</span>
+              {% if car.open_deadline %}
+                <span class="dimmed">· flytta senast {{ car.open_deadline[:16] | replace("T", " ") }}</span>
+              {% endif %}
+            {% else %}
+              <span class="dimmed">· ingen öppen parkering</span>
+            {% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="dimmed">Inga bilar ännu.</p>
+    {% endif %}
+  </div>
+
+  {# --- channels ------------------------------------------------------------------ #}
+  <div class="panel">
+    <h2>Kanaler</h2>
+    <ul class="plain-list">
+      <li>Push: {% if dashboard.push_ready %}påslagen{% else %}<span class="dimmed">VAPID-nycklar saknas</span>{% endif %}</li>
+      <li>E-post: {% if dashboard.email_ready %}påslagen{% else %}<span class="dimmed">SMTP är inte konfigurerat</span>{% endif %}</li>
+    </ul>
+  </div>
+
+  {# --- feedback ------------------------------------------------------------------ #}
+  <div class="panel">
+    <h2>Feedback</h2>
+    {% if dashboard.feedback_latest %}
+      <ul class="plain-list">
+        {% for item in dashboard.feedback_latest %}
+          <li>
+            <span class="tag">{{ item.category }}</span>
+            {{ item.text[:100] }}{% if item.text | length > 100 %}…{% endif %}
+            <span class="dimmed">· {{ item.author_name or "okänd" }}</span>
+          </li>
+        {% endfor %}
+      </ul>
+      <p><a href="/admin/feedback">Hela inkorgen ({{ dashboard.feedback_open }} öppna)</a></p>
+    {% else %}
+      <p class="dimmed">Ingen öppen feedback.</p>
+    {% endif %}
+  </div>
+
+  {# --- events -------------------------------------------------------------------- #}
+  <div class="panel">
+    <h2>Senaste händelser</h2>
+    {% if dashboard.events %}
+      <table class="table table-stacked">
+        <thead><tr><th>Tid</th><th>Vad</th><th>Vem</th><th>Bil</th></tr></thead>
+        <tbody>
+          {% for event in dashboard.events %}
+            <tr>
+              <td data-label="Tid">{{ event.at[:16] | replace("T", " ") }}</td>
+              <td data-label="Vad">{{ event.kind }}{% if event.detail %} <span class="dimmed">{{ event.detail[:60] }}</span>{% endif %}</td>
+              <td data-label="Vem">{{ event.user_name or "–" }}</td>
+              <td data-label="Bil">{{ event.car_name or "–" }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p class="dimmed">Inga händelser ännu.</p>
+    {% endif %}
+  </div>
+
+  <p class="dimmed">Uptime {{ (dashboard.uptime_seconds / 3600) | round(1) }} tim · version {{ version }}</p>
 </section>
 {% endblock %}

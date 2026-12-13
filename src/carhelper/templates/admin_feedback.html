@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+
+{% block title %}Feedback · Admin · Vart fan är bilen?!{% endblock %}
+
+{% block content %}
+<section class="stack">
+  <p class="eyebrow"><a href="/admin">Admin</a> · feedback</p>
+  <h1 class="display">Inkorgen</h1>
+
+  {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+  {% if resolved == "1" %}<p class="form-notice" role="status">Avklarad.</p>{% endif %}
+  {% if resolved == "0" %}<p class="form-notice" role="status">Öppnad igen.</p>{% endif %}
+
+  {% if not items %}
+    <div class="card">
+      <p class="badge">Tomt</p>
+      <p>Ingen feedback ännu. Den som använder appen hittar formuläret under <a href="/feedback">Feedback</a>.</p>
+    </div>
+  {% else %}
+    <ol class="history">
+      {% for item in items %}
+        <li class="history-item{% if not item.is_open %} dimmed{% endif %}">
+          <div class="history-head">
+            <span class="tag">{{ item.category }}</span>
+            {% if item.is_open %}
+              <span class="tag tag-ok">öppen</span>
+            {% else %}
+              <span class="tag tag-muted">avklarad</span>
+            {% endif %}
+            <strong>{{ item.created_at[:16] | replace("T", " ") }}</strong>
+          </div>
+          <p class="history-body">{{ item.text }}</p>
+          <p class="history-meta">
+            {{ item.author_name or "okänd" }}
+            {% if item.page %} · från {{ item.page }}{% endif %}
+            {% if item.app_version %} · version {{ item.app_version }}{% endif %}
+            {% if item.user_agent %} · <span class="dimmed">{{ item.user_agent | truncate(60) }}</span>{% endif %}
+          </p>
+          <form method="post" action="/admin/feedback/{{ item.id }}" class="row">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="resolved" value="{{ "1" if item.is_open else "0" }}">
+            <button type="submit" class="button-secondary">
+              {{ "Markera avklarad" if item.is_open else "Öppna igen" }}
+            </button>
+          </form>
+        </li>
+      {% endfor %}
+    </ol>
+  {% endif %}
+</section>
+{% endblock %}

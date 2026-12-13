@@ -400,6 +400,22 @@ button.quiet {
     grid-column: 1 / -1;
     justify-content: flex-start;
   }
+
+  /* Four-column tables turn into a labelled list: without the labels the mobile stack
+     reads as "miljoparkering 2279 1 0 tim sedan", which is a riddle. */
+  .table-stacked tr {
+    grid-template-columns: 1fr;
+    gap: 2px;
+    padding: 12px 0;
+  }
+
+  .table-stacked td[data-label]::before {
+    content: attr(data-label) " · ";
+    color: var(--muted);
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.02em;
+  }
 }
 
 button,
@@ -873,4 +889,53 @@ body.sheet-open {
 .panel details summary {
   cursor: pointer;
   font-size: 14px;
+}
+
+/* --- the install hint and the history's correction form (PLAN.md §7.8/§7.7) -------- */
+
+.install-hint {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.error-lead {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+details.correct {
+  margin-top: 8px;
+  font-size: 14px;
+}
+
+details.correct summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+
+details.correct form {
+  margin-top: 10px;
+  gap: 10px;
+}
+
+details.correct input[type="text"],
+details.correct input[type="datetime-local"] {
+  min-height: var(--tap);
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  color: var(--text);
+  font: inherit;
+  font-size: 16px;
+}
+
+.history-body {
+  margin: 0;
+  white-space: pre-wrap;
 }

@@ -76,7 +76,7 @@ def test_unknown_page_renders_html_404(client: TestClient) -> None:
 def test_unknown_api_path_answers_json_404(client: TestClient) -> None:
     response = client.get("/api/finns-inte")
     assert response.status_code == 404
-    assert response.json() == {"error": {"code": "404", "message": "Not Found"}}
+    assert response.json() == {"error": {"code": "404", "message": "Sidan finns inte."}}
 
 
 def test_api_404_is_not_swallowed_by_the_catch_all_handler(client: TestClient) -> None:

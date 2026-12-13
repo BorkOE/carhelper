@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import users
@@ -28,11 +28,10 @@ from .security import (
     SESSION_COOKIE,
     Session,
     create_session,
-    generate_one_time_password,
     revoke_session,
     revoke_user_sessions,
 )
-from .users import LoginStatus, User, UserError
+from .users import LoginStatus
 from .web import api_error, current_user, json_body, render, require_form_csrf
 
 log = logging.getLogger("carhelper.auth")
@@ -86,23 +85,6 @@ def _set_session_cookie(response: Response, session: Session, settings: Settings
         samesite="lax",
         path="/",
     )
-
-
-def _user_json(user: User) -> dict[str, Any]:
-    return {
-        "id": user.id,
-        "username": user.username,
-        "display_name": user.display_name,
-        "is_admin": user.is_admin,
-        "must_change_password": user.must_change_password,
-        "email": user.email,
-        "disabled": user.is_disabled,
-    }
-
-
-def _user_error(exc: UserError) -> JSONResponse:
-    status = 409 if isinstance(exc, (users.UsernameTaken, users.LastAdmin)) else 400
-    return api_error("invalid_user", str(exc), status)
 
 
 # --- login and logout ---------------------------------------------------------------
@@ -246,127 +228,6 @@ async def password_submit(request: Request) -> Any:
     response = RedirectResponse("/app", status_code=303)
     _set_session_cookie(response, session, settings)
     return response
-
-
-# --- admin pages --------------------------------------------------------------------
-
-
-@router.get("/admin")
-async def admin_page(request: Request) -> Any:
-    user = current_user(request)
-    conn = connect(_settings(request))
-    try:
-        everyone = users.list_users(conn)
-    finally:
-        conn.close()
-    return render(
-        request,
-        "admin.html",
-        user=user,
-        admin_count=sum(1 for one in everyone if one.is_admin and not one.is_disabled),
-        user_count=len(everyone),
-    )
-
-
-@router.get("/admin/anvandare")
-async def admin_users_page(request: Request) -> Any:
-    user = current_user(request)
-    conn = connect(_settings(request))
-    try:
-        everyone = users.list_users(conn)
-    finally:
-        conn.close()
-    return render(request, "admin_users.html", user=user, users=everyone)
-
-
-# --- admin API (§10) ----------------------------------------------------------------
-
-
-@router.post("/api/admin/users", status_code=201)
-async def create_user(request: Request) -> Any:
-    data = await json_body(request)
-    admin = current_user(request)
-    now = _now()
-    password = generate_one_time_password()
-
-    conn = connect(_settings(request))
-    try:
-        user = users.create_user(
-            conn,
-            username=str(data.get("username") or ""),
-            display_name=str(data.get("display_name") or ""),
-            password=password,
-            now=now,
-            is_admin=bool(data.get("is_admin")),
-            email=str(data.get("email") or "") or None,
-            created_by=admin.id,
-            must_change_password=True,
-        )
-    except UserError as exc:
-        return _user_error(exc)
-    finally:
-        conn.close()
-
-    payload = {**_user_json(user), "one_time_password": password}
-    return JSONResponse(payload, status_code=201, headers=NO_STORE)
-
-
-@router.post("/api/admin/users/{user_id}/reset")
-async def reset_user_password(user_id: int, request: Request) -> Any:
-    conn = connect(_settings(request))
-    try:
-        if users.get(conn, user_id) is None:
-            return api_error("not_found", "Användaren finns inte.", 404)
-        password = users.reset_password(conn, user_id, now=_now())
-        updated = users.get(conn, user_id)
-    finally:
-        conn.close()
-    assert updated is not None
-    return JSONResponse(
-        {"user": _user_json(updated), "one_time_password": password},
-        status_code=200,
-        headers=NO_STORE,
-    )
-
-
-@router.post("/api/admin/users/{user_id}/disable")
-async def disable_user(user_id: int, request: Request) -> Any:
-    data = await json_body(request)
-    admin = current_user(request)
-    disabled = bool(data.get("disabled"))
-    if disabled and user_id == admin.id:
-        return api_error("not_allowed", "Du kan inte stänga av dig själv.", 409)
-
-    conn = connect(_settings(request))
-    try:
-        user = users.set_disabled(conn, user_id, disabled, now=_now())
-    except users.UnknownUser as exc:
-        return api_error("not_found", str(exc), 404)
-    except UserError as exc:
-        return _user_error(exc)
-    finally:
-        conn.close()
-    return JSONResponse({"user": _user_json(user)}, status_code=200)
-
-
-@router.post("/api/admin/users/{user_id}/admin")
-async def toggle_user_admin(user_id: int, request: Request) -> Any:
-    data = await json_body(request)
-    admin = current_user(request)
-    is_admin = bool(data.get("is_admin"))
-    if not is_admin and user_id == admin.id:
-        return api_error("not_allowed", "Du kan inte ta bort din egen adminroll.", 409)
-
-    conn = connect(_settings(request))
-    try:
-        user = users.set_admin(conn, user_id, is_admin)
-    except users.UnknownUser as exc:
-        return api_error("not_found", str(exc), 404)
-    except UserError as exc:
-        return _user_error(exc)
-    finally:
-        conn.close()
-    return JSONResponse({"user": _user_json(user)}, status_code=200)
 
 
 # --- own account (§10: POST /api/password) ------------------------------------------

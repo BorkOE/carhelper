@@ -7,8 +7,21 @@
   <p class="eyebrow">Fel {{ status }}</p>
   <h1 class="display">{{ status }}</h1>
   <div class="card">
-    <p>{{ message }}</p>
-    <p class="muted"><a href="/">Tillbaka till start</a></p>
+    <p class="error-lead">{{ message }}</p>
+    {% if hint %}<p class="muted">{{ hint }}</p>{% endif %}
+    <div class="row">
+      {% if user %}
+        <a class="button" href="/app">Till bilen</a>
+      {% else %}
+        <a class="button" href="/login">Logga in</a>
+      {% endif %}
+      <a class="button button-secondary" href="/">Börja om</a>
+    </div>
+    {% if user %}
+      <p class="dimmed">
+        Går det inte? <a href="/feedback">Skicka feedback</a> — sidan och versionen följer med.
+      </p>
+    {% endif %}
   </div>
 </section>
 {% endblock %}

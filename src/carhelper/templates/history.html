@@ -14,6 +14,10 @@
   <p class="eyebrow"><a href="/app">Bilen</a> · historik</p>
   <h1 class="display">Historik</h1>
 
+  {% if rattad == "1" %}
+    <p class="form-notice" role="status">Rättelsen är sparad.</p>
+  {% endif %}
+
   {% if not car %}
     <div class="card">
       <p>Du har ingen bil än.</p>
@@ -39,6 +43,7 @@
             {% if entry.retro %}<span class="tag">i efterhand</span>{% endif %}
             {% if entry.pinned %}<span class="tag">nål</span>{% endif %}
             {% if entry.missed %}<span class="tag tag-muted">missad påminnelse</span>{% endif %}
+            {% if entry.corrected %}<span class="tag tag-muted">ändrad för hand</span>{% endif %}
           </div>
           <p class="history-meta">
             {{ entry.author }} · {{ entry.duration }}
@@ -57,6 +62,29 @@
             {% endif %}
             {% if entry.late and not entry.open %}<span class="tag tag-danger">över tiden</span>{% endif %}
           </p>
+
+          {% if can_correct %}
+            <details class="correct">
+              <summary>Rätta den här</summary>
+              <form method="post" action="/historik/{{ entry.id }}/rattelse" class="stack">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <label class="field">
+                  <span>Parkerad</span>
+                  <input type="datetime-local" name="parked_at" value="{{ entry.parked_input }}" required>
+                </label>
+                <label class="field">
+                  <span>Senast flytta (lämna tomt för att räkna om)</span>
+                  <input type="datetime-local" name="deadline_at" value="{{ entry.deadline_input }}">
+                </label>
+                <label class="field">
+                  <span>Kommentar (krävs)</span>
+                  <input type="text" name="comment" required minlength="3"
+                         placeholder="Varför ändrar du?">
+                </label>
+                <button type="submit" class="button-secondary">Spara rättelsen</button>
+              </form>
+            </details>
+          {% endif %}
         </li>
       {% endfor %}
     </ol>

@@ -1,0 +1,40 @@
+{
+  "name": "Vart fan är bilen?!",
+  "short_name": "Bilen",
+  "description": "Var står bilen, och när måste den flyttas?",
+  "lang": "sv",
+  "dir": "ltr",
+  "start_url": "/app",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#ffd166",
+  "theme_color": "#ffd166",
+  "icons": [
+    {
+      "src": "/static/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/static/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/static/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Parkera bilen här",
+      "short_name": "Parkera",
+      "url": "/app"
+    }
+  ]
+}

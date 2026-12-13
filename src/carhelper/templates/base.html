@@ -6,6 +6,17 @@
   <meta name="theme-color" content="#ffd166">
   <meta name="csrf-token" content="{{ csrf_token }}">
   <title>{% block title %}Vart fan är bilen?!{% endblock %}</title>
+
+  {# Installable app (PLAN.md §7.8, phase 7): the manifest makes it a PWA, the apple-* tags
+     make iOS treat it as one, and Web Push only works at all from the installed app. #}
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/static/icons/icon-192.png" sizes="192x192">
+  <link rel="apple-touch-icon" href="/static/icons/icon-192.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Bilen">
+
   <link rel="stylesheet" href="/static/style.css">
   {% block head %}{% endblock %}
 </head>
@@ -25,6 +36,7 @@
 
     <footer class="disclaimer">
       <p>Obs, använd på egen risk. Vi kan inte garantera att tjänsten alltid fungerar som förväntat.</p>
+      {% if user %}<p class="dimmed"><a href="/installningar">Inställningar</a> · <a href="/feedback">Feedback</a></p>{% endif %}
     </footer>
   </div>
   {% block scripts %}{% endblock %}

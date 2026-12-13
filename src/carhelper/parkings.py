@@ -16,6 +16,7 @@ car's permit and the deadline engine. The rules that shape the code:
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 from dataclasses import dataclass
@@ -25,7 +26,7 @@ from . import cars, geo, notifications, sv
 from .cars import Car
 from .config import Settings
 from .db import parse_iso, transaction, utc_iso
-from .deadlines import KIND_MILJO, DeadlineState, compute
+from .deadlines import KIND_MILJO, Deadline, DeadlineState, compute
 from .notify.messages import reason_label
 from .rules import Ban, ban_active, parse_bans_from_text
 
@@ -62,6 +63,14 @@ class BeforeOpenParking(ParkingError):
         super().__init__(message)
         self.parked_at = parked_at
         self.open_parked_at = open_parked_at
+
+
+class AfterNextParking(ParkingError):
+    """The corrected time would land after the parking that came next."""
+
+    def __init__(self, message: str, *, following: datetime) -> None:
+        super().__init__(message)
+        self.following = following
 
 
 class UnknownParking(ParkingError):
@@ -245,6 +254,53 @@ def _bans(hits: tuple[geo.MiljoHit, ...]) -> tuple[Ban, ...]:
     return tuple(bans)
 
 
+@dataclass(frozen=True)
+class Evaluation:
+    """Everything the geodata says about one position at one time."""
+
+    selection: Selection
+    in_permit: bool
+    section_gid: int | None
+    deadline: Deadline
+
+
+def evaluate(
+    conn: sqlite3.Connection,
+    car: Car,
+    *,
+    lat: float,
+    lon: float,
+    parked_at: datetime,
+    settings: Settings,
+    chosen_gids: tuple[int, ...] | list[int] = (),
+    section_gid: int | None = None,
+) -> Evaluation:
+    """Rules around the position, the car's permit, and the deadline that follows.
+
+    ``parked_at`` is UTC; the engine is fed local time (§9.1 — a sign says 08:00, not 08:00
+    UTC). Shared by :func:`log_parking` and :func:`correct` so a correction computes exactly
+    what a fresh logging would.
+    """
+    local_parked = parked_at.astimezone(settings.tz)
+    nearby = geo.nearby(
+        conn,
+        lon,
+        lat,
+        miljo_radius_m=settings.geo_miljo_radius_m,
+        section_radius_m=settings.geo_section_radius_m,
+        now=local_parked,
+    )
+    selection = select_rule_set(nearby, chosen_gids, settings=settings)
+    in_permit, detected_section = detect_permit(nearby, car, section_gid=section_gid)
+    permit_days = car.permit_max_days if in_permit else 0
+    deadline = compute(local_parked, _bans(selection.hits), permit_days)
+    if deadline.at is not None and deadline.at < parked_at:  # pragma: no cover - engine guard
+        raise ParkingError("deadline-kalkylen gav en tid före parkeringen.")
+    return Evaluation(
+        selection=selection, in_permit=in_permit, section_gid=detected_section, deadline=deadline
+    )
+
+
 # --- writes -------------------------------------------------------------------------
 
 
@@ -319,24 +375,20 @@ def log_parking(
         parked_at = logged_at  # "now" is "now": keep the two stamps identical
     time_source = "now" if parked_at == logged_at else "user"
 
-    nearby = geo.nearby(
+    evaluation = evaluate(
         conn,
-        lon,
-        lat,
-        miljo_radius_m=settings.geo_miljo_radius_m,
-        section_radius_m=settings.geo_section_radius_m,
-        now=logged_at.astimezone(settings.tz),
+        car,
+        lat=lat,
+        lon=lon,
+        parked_at=parked_at,
+        settings=settings,
+        chosen_gids=chosen_gids,
+        section_gid=section_gid,
     )
-    selection = select_rule_set(nearby, chosen_gids, settings=settings)
-    in_permit, detected_section = detect_permit(nearby, car, section_gid=section_gid)
-    permit_days = car.permit_max_days if in_permit else 0
-
-    # The engine works in local time (§9.1: "parked_at (local Europe/Stockholm)") — a rule
-    # says 08:00 on the sign, not 08:00 UTC, and passing UTC here shifted every ban
-    # deadline by the offset.
-    deadline = compute(parked_at.astimezone(settings.tz), _bans(selection.hits), permit_days)
-    if deadline.at is not None and deadline.at < parked_at:  # pragma: no cover - engine guard
-        raise ParkingError("deadline-kalkylen gav en tid före parkeringen.")
+    selection = evaluation.selection
+    detected_section = evaluation.section_gid
+    deadline = evaluation.deadline
+    permit_days = car.permit_max_days if evaluation.in_permit else 0
 
     previous = open_parking(conn, car.id)
     if previous is not None and parked_at < previous.parked:
@@ -382,7 +434,7 @@ def log_parking(
                 user_id,
                 (note or "").strip() or None,
                 detected_section,
-                int(in_permit),
+                int(evaluation.in_permit),
                 utc_iso(deadline.at) if deadline.at else None,
                 str(deadline.state),
                 deadline.reason,
@@ -484,6 +536,199 @@ def end_parking(
     return ended
 
 
+MANUAL_PREFIX = "ändrad för hand"
+
+
+def correct(
+    conn: sqlite3.Connection,
+    parking_id: int,
+    *,
+    actor_id: int,
+    now: datetime,
+    comment: str,
+    settings: Settings,
+    parked_at: datetime | None = None,
+    lat: float | None = None,
+    lon: float | None = None,
+    deadline_at: datetime | None = None,
+    section_gid: int | None = None,
+    chosen_gids: tuple[int, ...] | list[int] | None = None,
+) -> Parking:
+    """The escape hatch (§7.7): fix a wrong pin, a wrong time, or a wrong deadline.
+
+    Every correction carries a comment and writes a ``parking_corrected`` event holding the
+    before/after of each field — the snapshot is what the user saw, so changing it without a
+    trace would be rewriting history. Invariant 16 still holds after the correction: the new
+    start may not fall before the parking that came before, nor after the one that came
+    after, and never in the future.
+    """
+    parking = get(conn, parking_id)
+    if parking is None:
+        raise UnknownParking("Parkeringen finns inte.")
+    car = cars.get(conn, parking.car_id)
+    if car is None:  # pragma: no cover - FK
+        raise UnknownParking("Bilen finns inte.")
+    text = (comment or "").strip()
+    if len(text) < 3:
+        raise ParkingError("Skriv en kommentar som förklarar rättelsen.")
+
+    new_parked = parked_at or parking.parked
+    if new_parked > now:
+        raise InTheFuture("Tiden ligger i framtiden — en parkering kan inte loggas i förväg.")
+
+    bounds = conn.execute(
+        "SELECT"
+        " (SELECT MAX(parked_at) FROM parkings WHERE car_id = ? AND id <> ? AND parked_at < ?)"
+        "   AS previous,"
+        " (SELECT MIN(parked_at) FROM parkings WHERE car_id = ? AND id <> ? AND parked_at > ?)"
+        "   AS following",
+        (car.id, parking_id, parking.parked_at, car.id, parking_id, parking.parked_at),
+    ).fetchone()
+    previous = bounds["previous"]
+    following = bounds["following"]
+    if previous and new_parked < parse_iso(previous):
+        raise BeforeOpenParking(
+            "Tiden ligger före parkeringen innan ("
+            f"{sv.datetime_short(parse_iso(previous).astimezone(settings.tz))}).",
+            parked_at=new_parked,
+            open_parked_at=parse_iso(previous),
+        )
+    if following and new_parked > parse_iso(following):
+        raise AfterNextParking(
+            "Tiden ligger efter nästa parkering ("
+            f"{sv.datetime_short(parse_iso(following).astimezone(settings.tz))}).",
+            following=parse_iso(following),
+        )
+
+    new_lat = lat if lat is not None else parking.lat
+    new_lon = lon if lon is not None else parking.lon
+    moved = (new_lat, new_lon) != (parking.lat, parking.lon)
+    rules_changed = moved or chosen_gids is not None or section_gid is not None
+
+    changes: dict[str, object] = {}
+    if new_parked != parking.parked:
+        changes["parked_at"] = [parking.parked_at, utc_iso(new_parked)]
+    if moved:
+        changes["position"] = [[parking.lat, parking.lon], [new_lat, new_lon]]
+
+    evaluation: Evaluation | None = None
+    if rules_changed:
+        evaluation = evaluate(
+            conn,
+            car,
+            lat=new_lat,
+            lon=new_lon,
+            parked_at=new_parked,
+            settings=settings,
+            chosen_gids=chosen_gids or (),
+            section_gid=section_gid,
+        )
+
+    deadline_columns: dict[str, object] = {}
+    if evaluation is not None:
+        deadline_columns = {
+            "section_gid": evaluation.section_gid,
+            "in_permit_area": int(evaluation.in_permit),
+            "deadline_at": utc_iso(evaluation.deadline.at) if evaluation.deadline.at else None,
+            "deadline_state": str(evaluation.deadline.state),
+            "deadline_reason": evaluation.deadline.reason,
+            "deadline_confidence": evaluation.selection.confidence,
+        }
+    elif new_parked != parking.parked:
+        # moving the time can change which ban comes next, even at the same spot
+        evaluation = evaluate(
+            conn,
+            car,
+            lat=new_lat,
+            lon=new_lon,
+            parked_at=new_parked,
+            settings=settings,
+            section_gid=parking.section_gid,
+        )
+        deadline_columns = {
+            "deadline_at": utc_iso(evaluation.deadline.at) if evaluation.deadline.at else None,
+            "deadline_state": str(evaluation.deadline.state),
+            "deadline_reason": evaluation.deadline.reason,
+        }
+
+    if deadline_at is not None:
+        deadline_columns["deadline_at"] = utc_iso(deadline_at)
+        deadline_columns["deadline_state"] = str(
+            DeadlineState.ILLEGAL_NOW if deadline_at <= new_parked else DeadlineState.OK
+        )
+        deadline_columns["deadline_reason"] = f"{MANUAL_PREFIX}: {text[:120]}"
+
+    if deadline_columns:
+        changes["deadline"] = [parking.deadline_at, deadline_columns.get("deadline_at")]
+        if parking.deadline_reason != deadline_columns.get("deadline_reason"):
+            changes["reason"] = [parking.deadline_reason, deadline_columns.get("deadline_reason")]
+
+    with transaction(conn):
+        fields = {
+            "parked_at": utc_iso(new_parked),
+            "lat": new_lat,
+            "lon": new_lon,
+            "deadline_computed_at": utc_iso(now),
+        }
+        fields.update(deadline_columns)
+        assignments = ", ".join(f"{name} = ?" for name in fields)
+        conn.execute(
+            f"UPDATE parkings SET {assignments} WHERE id = ?",
+            (*fields.values(), parking_id),
+        )
+
+        if evaluation is not None:
+            conn.execute("DELETE FROM parking_rules WHERE parking_id = ?", (parking_id,))
+            for hit in evaluation.selection.hits:
+                conn.execute(
+                    "INSERT OR IGNORE INTO parking_rules"
+                    " (parking_id, kind, rule_gid, distance_m, detail, confirmed)"
+                    " VALUES (?, 'miljo', ?, ?, ?, ?)",
+                    (
+                        parking_id,
+                        hit.gid,
+                        hit.distance_m,
+                        hit.text,
+                        int(evaluation.selection.confidence == CONFIDENCE_CONFIRMED),
+                    ),
+                )
+            if evaluation.in_permit:
+                conn.execute(
+                    "INSERT OR IGNORE INTO parking_rules"
+                    " (parking_id, kind, rule_gid, distance_m, detail, confirmed)"
+                    " VALUES (?, 'permit', NULL, NULL, ?, 1)",
+                    (parking_id, f"Boendeparkering {car.permit_area}, {car.permit_max_days} dygn"),
+                )
+
+        _event(
+            conn,
+            kind="parking_corrected",
+            now=now,
+            user_id=actor_id,
+            car_id=car.id,
+            parking_id=parking_id,
+            detail=f"{text[:200]} | {json.dumps(changes, ensure_ascii=False, default=str)}",
+        )
+
+        if parking.is_open and evaluation is not None:
+            notifications.sync_for_parking(
+                conn,
+                parking_id=parking_id,
+                car_id=car.id,
+                deadline=evaluation.deadline,
+                logged_at=parking.logged,
+                now=now,
+                settings=settings,
+                announce_skips=False,
+                retime=True,
+            )
+
+    updated = get(conn, parking_id)
+    assert updated is not None
+    log.info("parking %s corrected by user %s: %s", parking_id, actor_id, ", ".join(changes) or "-")
+    return updated
+
+
 def history(
     conn: sqlite3.Connection, car_id: int, *, limit: int = 50, before: str | None = None
 ) -> list[sqlite3.Row]:
@@ -503,6 +748,19 @@ def history(
     sql += " ORDER BY p.parked_at DESC LIMIT ?"
     params.append(limit)
     return conn.execute(sql, params).fetchall()
+
+
+def corrected_ids(conn: sqlite3.Connection, parking_ids: list[int]) -> set[int]:
+    """Parkings that a human has changed by hand — the history's "ändrad för hand" badge."""
+    if not parking_ids:
+        return set()
+    marks = ",".join("?" for _ in parking_ids)
+    rows = conn.execute(
+        f"SELECT DISTINCT parking_id FROM events"
+        f" WHERE kind = 'parking_corrected' AND parking_id IN ({marks})",
+        parking_ids,
+    ).fetchall()
+    return {row["parking_id"] for row in rows}
 
 
 def last_event(conn: sqlite3.Connection, car_id: int) -> sqlite3.Row | None:
@@ -634,6 +892,10 @@ def _detail(parking: Parking, rules: list[RuleRow]) -> str:
         return f"{chip} · {min(distances):.0f} m" if distances else chip
     if reason.startswith("ban active (day "):
         return reason_label(reason)
+    if reason.startswith(MANUAL_PREFIX):
+        # The chip already says "Ändrad för hand"; the detail line carries the why.
+        comment = reason.split(":", 1)[1].strip() if ":" in reason else ""
+        return f"”{comment}”" if comment else "Ändrad för hand"
     return reason
 
 
@@ -696,6 +958,8 @@ def describe(
         chips.append(f"Loggad i efterhand · {sv.datetime_short(parking.parked.astimezone(tz))}")
     if parking.is_pinned:
         chips.append("Plats satt för hand")
+    if parking.deadline_reason.startswith(MANUAL_PREFIX):
+        chips.append("Ändrad för hand")
     if parking.deadline_confidence == CONFIDENCE_CONSERVATIVE:
         count = len({rule.rule_gid for rule in rules if rule.rule_gid is not None})
         if count > 1:
@@ -758,7 +1022,9 @@ __all__ = [
     "END_MOVED",
     "END_SUPERSEDED",
     "END_WRONG",
+    "MANUAL_PREFIX",
     "STALE_AFTER_HOURS",
+    "AfterNextParking",
     "BeforeOpenParking",
     "Card",
     "InTheFuture",
@@ -767,6 +1033,8 @@ __all__ = [
     "RuleRow",
     "Selection",
     "UnknownParking",
+    "correct",
+    "corrected_ids",
     "describe",
     "detect_permit",
     "end_parking",

@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+
+{% block title %}Feedback · Vart fan är bilen?!{% endblock %}
+
+{% block content %}
+<section class="stack">
+  <p class="eyebrow"><a href="/app">Bilen</a> · feedback</p>
+  <h1 class="display">Feedback</h1>
+
+  {% if sent %}
+    <p class="form-notice" role="status">Tack! Den har landat hos den som sköter appen.</p>
+  {% endif %}
+  {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+
+  <div class="card">
+    <form method="post" action="/feedback" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="page" id="feedback-page" value="">
+
+      <label class="field">
+        <span>Vad gäller det?</span>
+        <select name="category">
+          {% for category in categories %}
+            <option value="{{ category }}" {% if form and form.get("category") == category %}selected{% endif %}>
+              {{ category }}
+            </option>
+          {% endfor %}
+        </select>
+      </label>
+
+      <label class="field">
+        <span>Berätta</span>
+        <textarea name="body" rows="6" maxlength="4000"
+                  placeholder="Vad hände, och vad väntade du dig?"></textarea>
+      </label>
+
+      <button type="submit" class="button">Skicka</button>
+    </form>
+    <p class="dimmed">
+      Sidan du var på och vilken version av appen du kör skickas med automatiskt — det brukar
+      spara en fråga.
+    </p>
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  // The page the user came from, so the inbox knows where the problem was seen.
+  (function () {
+    const field = document.getElementById("feedback-page");
+    if (!field) return;
+    field.value = document.referrer && document.referrer.includes(location.host)
+      ? new URL(document.referrer).pathname
+      : location.pathname;
+  })();
+</script>
+{% endblock %}

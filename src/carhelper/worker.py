@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from . import notifications, parkings
+from . import admin, notifications, parkings
 from .config import Settings
 from .db import connect, parse_iso
 
@@ -81,6 +81,41 @@ def refresh_geodata(conn: sqlite3.Connection, *, settings: Settings, now: dateti
     return recomputed.changed
 
 
+def run_requested_ingest(
+    conn: sqlite3.Connection, *, settings: Settings, now: datetime
+) -> str | None:
+    """Do a refresh the admin asked for with "Uppdatera nu" (§7.7).
+
+    Returns ``"ok"``/``"failed"`` when something ran, ``None`` when nobody asked. The outcome
+    (including the error text, which the dashboard shows) and an event row are written either
+    way, so a failed refresh is not a silent no-op.
+    """
+    requested = admin.ingest_requested(conn)
+    if requested is None:
+        return None
+
+    from .ingest import IngestError, ingest  # local: keeps the HTTP client out of import time
+
+    try:
+        report = ingest(settings)
+    except IngestError as exc:
+        admin.record_ingest(conn, now=now, status="failed", error=str(exc))
+        log.error("requested ingest failed: %s", exc)
+        return "failed"
+    except Exception as exc:
+        admin.record_ingest(
+            conn, now=now, status="failed", error=f"{exc.__class__.__name__}: {exc}"
+        )
+        log.exception("requested ingest crashed")
+        return "failed"
+
+    admin.record_ingest(conn, now=now, status="ok", detail=admin.report_json(report))
+    recomputed = parkings.recompute_open(conn, settings=settings, now=now)
+    if recomputed.changed:
+        log.info("requested ingest: %s deadline(s) recomputed", recomputed.changed)
+    return "ok"
+
+
 def tick(conn: sqlite3.Connection, *, now: datetime, settings: Settings) -> TickReport:
     """One pass: expire the hopeless, then claim and deliver what is due."""
     expired = notifications.expire_overdue(conn, now=now)
@@ -107,7 +142,9 @@ async def run_forever(settings: Settings) -> None:
             now = datetime.now(settings.tz)
             with closing(connect(settings)) as conn:
                 tick(conn, now=now, settings=settings)
-                refresh_geodata(conn, settings=settings, now=now)
+                # An explicit request wins over the age-based schedule: somebody is watching.
+                if run_requested_ingest(conn, settings=settings, now=now) is None:
+                    refresh_geodata(conn, settings=settings, now=now)
         except Exception:  # a broken tick must not kill the loop
             log.exception("tick failed")
         await asyncio.sleep(TICK_SECONDS)
@@ -123,7 +160,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--ingest",
         action="store_true",
-        help="also refresh the geodata when it is stale (and recompute open parkings)",
+        help="also do the data work: a queued ingest, then a refresh if the data is stale",
     )
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     args = parser.parse_args(argv)
@@ -142,9 +179,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     with closing(connect(settings)) as conn:
         report = tick(conn, now=now, settings=settings)
         if args.ingest:
+            # "--ingest" means "do the data work a tick would also do": a queued request
+            # first, then the age-based refresh. Printing nothing when neither applies
+            # would look like the flag did not work.
+            outcome = run_requested_ingest(conn, settings=settings, now=now)
+            if outcome is not None:
+                print(f"queued ingest: {outcome}")
             changed = refresh_geodata(conn, settings=settings, now=now)
-            if changed:
-                print(f"geodata refreshed, {changed} deadline(s) recomputed")
+            if changed is not None:
+                print(f"geodata refresh: {changed} deadline(s) recomputed")
+            if outcome is None and changed is None:
+                print("geodata: nothing to do (fresh, nothing queued)")
     if args.json:
         print(json.dumps(report.__dict__, default=str))
     else:
