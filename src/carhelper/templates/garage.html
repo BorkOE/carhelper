@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+
+{% block title %}Bilar · Vart fan är bilen?!{% endblock %}
+
+{% block masthead_tools %}
+<form method="post" action="/logga-ut" class="inline">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <button type="submit" class="quiet">Logga ut</button>
+</form>
+{% endblock %}
+
+{% block content %}
+<section class="stack">
+  <p class="eyebrow">Mina bilar</p>
+  <h1 class="display">Bilar</h1>
+
+  {% if request.query_params.get("inbjudan") == "ogiltig" %}
+    <p class="form-error">Inbjudan är redan använd, har gått ut eller är borttagen.</p>
+  {% endif %}
+
+  {% if cars %}
+    <div class="card">
+      <table class="table">
+        <thead>
+          <tr><th>Bil</th><th>Roll</th><th>Boendekod</th><th></th></tr>
+        </thead>
+        <tbody>
+          {% for summary in cars %}
+            <tr{% if summary.car.is_archived %} class="dimmed"{% endif %}>
+              <td>
+                {{ summary.car.name }}
+                {% if summary.car.plate %}<br><small class="hint">{{ summary.car.plate }}</small>{% endif %}
+                {% if summary.car.is_archived %}<br><span class="tag">arkiverad</span>{% endif %}
+              </td>
+              <td>{{ "ägare" if summary.role == "owner" else "medlem" }}</td>
+              <td>{{ summary.car.permit_area or "–" }}</td>
+              <td class="actions">
+                <a class="button button-secondary" href="/bilar/{{ summary.car.id }}">Öppna</a>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <div class="card">
+      <p class="badge">Inga bilar än</p>
+      <p>Skapa din första bil nedan, eller be om en inbjudningslänk till någon annans bil.</p>
+    </div>
+  {% endif %}
+
+  <form class="card" method="post" action="/bilar" novalidate>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <p class="badge">Ny bil</p>
+
+    {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+
+    <label class="field">
+      <span>Namn</span>
+      <input name="name" value="{{ form.name if form else '' }}" placeholder="Volvon" required>
+    </label>
+    <label class="field">
+      <span>Registreringsnummer (frivilligt)</span>
+      <input name="plate" value="{{ form.plate if form else '' }}" placeholder="ABC 123" autocapitalize="characters">
+    </label>
+    <label class="field">
+      <span>Boendekod (frivilligt)</span>
+      <input name="permit_area" value="{{ form.permit_area if form else '' }}" placeholder="GK-Z">
+      <small class="hint">Står på boendeparkeringsskylten. GK-Z eller Boende-12.</small>
+    </label>
+    <label class="field">
+      <span>Max antal dygn med boendeparkering</span>
+      <input name="permit_max_days" type="number" min="1" max="30" value="{{ form.permit_max_days if form else 7 }}">
+    </label>
+
+    <button type="submit">Skapa bil</button>
+  </form>
+
+  <p class="muted">
+    Har du en inbjudningslänk? Öppna den i webbläsaren — den lägger till dig i bilen.
+  </p>
+</section>
+{% endblock %}

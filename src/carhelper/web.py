@@ -9,6 +9,7 @@ an unprotected page.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from typing import Any
 
@@ -16,7 +17,8 @@ from fastapi import Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import __version__
+from . import __version__, cars
+from .security import csrf_matches
 from .users import User
 
 # Reachable without a session. `/` is public because it only decides where to send you.
@@ -28,6 +30,7 @@ PUBLIC_PREFIXES = ("/static/",)
 PROTECTED_PREFIXES = (
     "/app",
     "/bilar",
+    "/inbjudan",
     "/historik",
     "/installningar",
     "/feedback",
@@ -99,6 +102,57 @@ def current_user_id(request: Request) -> int:
     return current_user(request).id
 
 
+STALE_FORM_ERROR = "Sidan har gått ut. Ladda om och försök igen."
+UNKNOWN_CAR_ERROR = "Bilen finns inte."
+
+
+def require_form_csrf(request: Request, submitted: Any) -> None:
+    """Form posts cannot be read by middleware, so each handler checks its own body."""
+    if not csrf_matches(str(submitted or ""), getattr(request.state, "csrf_token", None)):
+        raise StarletteHTTPException(status_code=403, detail=STALE_FORM_ERROR)
+
+
+async def json_body(request: Request) -> dict[str, Any]:
+    try:
+        data = await request.json()
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise StarletteHTTPException(status_code=400, detail="Ogiltig förfrågan.") from exc
+    if not isinstance(data, dict):
+        raise StarletteHTTPException(status_code=400, detail="Ogiltig förfrågan.")
+    return data
+
+
+# --- car authorisation (invariant 20) ------------------------------------------------
+
+
+def car_for_member(conn: sqlite3.Connection, car_id: int, user: User) -> cars.Car:
+    """A car this user belongs to, or a 404.
+
+    404 and not 403: a non-member must not learn that a car id exists (§10's matrix).
+    An admin without membership is treated the same way here — management routes use
+    :func:`car_for_owner`, which lets admins through.
+    """
+    car = cars.get(conn, car_id)
+    if car is None or cars.role_of(conn, car_id, user.id) is None:
+        raise StarletteHTTPException(status_code=404, detail=UNKNOWN_CAR_ERROR)
+    return car
+
+
+def car_for_owner(conn: sqlite3.Connection, car_id: int, user: User) -> cars.Car:
+    """A car this user owns (or that an admin manages): 404 for strangers, 403 for members."""
+    car = cars.get(conn, car_id)
+    if car is None:
+        raise StarletteHTTPException(status_code=404, detail=UNKNOWN_CAR_ERROR)
+    role = cars.role_of(conn, car_id, user.id)
+    if role is None and not user.is_admin:
+        raise StarletteHTTPException(status_code=404, detail=UNKNOWN_CAR_ERROR)
+    if role != cars.ROLE_OWNER and not user.is_admin:
+        raise StarletteHTTPException(
+            status_code=403, detail="Bara ägaren kan ändra bilen och dess medlemmar."
+        )
+    return car
+
+
 def connect_for(request: Request) -> sqlite3.Connection:
     """A connection for middleware, which has no access to the ``get_db`` dependency."""
     from .db import connect  # local import keeps the module import graph obvious
@@ -111,14 +165,20 @@ __all__ = [
     "PROTECTED_PREFIXES",
     "PUBLIC_PATHS",
     "PUBLIC_PREFIXES",
+    "STALE_FORM_ERROR",
+    "UNKNOWN_CAR_ERROR",
     "USABLE_WHILE_FORCED",
     "api_error",
+    "car_for_member",
+    "car_for_owner",
     "connect_for",
     "current_user",
     "current_user_id",
     "is_admin_only",
     "is_protected",
     "is_public",
+    "json_body",
     "render",
+    "require_form_csrf",
     "wants_json",
 ]

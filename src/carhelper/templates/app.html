@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}Bilen · Vart fan är bilen?!{% endblock %}
+{% block title %}{{ car.name if car else "Ingen bil" }} · Vart fan är bilen?!{% endblock %}
 
 {% block masthead_tools %}
 <form method="post" action="/logga-ut" class="inline">
@@ -14,23 +14,60 @@
   <p class="eyebrow">
     Inloggad som {{ user.display_name }}{% if user.is_admin %} · admin{% endif %}
   </p>
-  <h1 class="display">Tjena {{ user.display_name.split(" ")[0] }}!</h1>
+  {% if car %}
+    <h1 class="display">{{ car.name }}</h1>
 
-  <div class="card">
-    <p class="badge">Fas 3 · inloggningen är klar</p>
-    <p>
-      Du är inloggad. Kartan, bilarna och parkeringsreglerna kommer i nästa steg — nu finns
-      konton, sessioner och admin på plats.
-    </p>
-    <ul class="checklist">
-      <li>Server-side-session i en <code>HttpOnly</code>, <code>Secure</code>-kaka</li>
-      <li>Fem misslyckade försök per användare eller IP låser i 15 minuter</li>
-      <li>Admin skapar konton och delar ut engångslösenord</li>
-    </ul>
-    <div class="row">
-      <a class="button button-secondary" href="/byt-losenord">Byt lösenord</a>
-      {% if user.is_admin %}<a class="button button-secondary" href="/admin">Admin</a>{% endif %}
+    <div class="card">
+      <p class="badge">{{ "Ägare" if role == "owner" else "Medlem" }}</p>
+      <p>
+        {{ car.plate or "Inget registreringsnummer" }}
+        {% if car.permit_area %} · boendeparkering {{ car.permit_area }}{% endif %}
+      </p>
+      <p class="muted">
+        Kartan, knappen ”Parkera här” och nedräkningen till senast lagliga tid kommer i fas 5.
+        Reglerna och geodatan finns redan på plats.
+      </p>
+      <div class="row">
+        <a class="button" href="/bilar/{{ car.id }}">Bilens inställningar</a>
+        <a class="button button-secondary" href="/bilar">Alla mina bilar</a>
+        <a class="button button-secondary" href="/byt-losenord">Byt lösenord</a>
+        {% if user.is_admin %}<a class="button button-secondary" href="/admin">Admin</a>{% endif %}
+      </div>
     </div>
-  </div>
+
+    {% if cars|length > 1 %}
+      <div class="card">
+        <p class="badge">Dina bilar</p>
+        <ul class="plain-list">
+          {% for summary in cars %}
+            <li>
+              {% if summary.car.id == car.id %}
+                <strong>{{ summary.car.name }}</strong> <span class="tag">visas nu</span>
+              {% else %}
+                <a href="/bilar/{{ summary.car.id }}">{{ summary.car.name }}</a>
+              {% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+      </div>
+    {% endif %}
+  {% else %}
+    <h1 class="display">Du har<br>ingen bil</h1>
+    <div class="card">
+      <p>
+        Skapa en bil om du har en — eller öppna inbjudningslänken du har fått från den som
+        äger bilen.
+      </p>
+      <div class="row">
+        <a class="button" href="/bilar">Skapa bil</a>
+        <a class="button button-secondary" href="/bilar">Jag har en inbjudan</a>
+      </div>
+    </div>
+    {% if user.is_admin %}
+      <p class="muted">
+        Som admin skapar du konton under <a href="/admin/anvandare">Användare</a>.
+      </p>
+    {% endif %}
+  {% endif %}
 </section>
 {% endblock %}

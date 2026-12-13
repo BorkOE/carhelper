@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+
+{% block title %}Inbjudan · Vart fan är bilen?!{% endblock %}
+
+{% block content %}
+<section class="stack">
+  <p class="eyebrow">Inbjudan</p>
+
+  {% if not car %}
+    <h1 class="display">Ogiltig<br>länk</h1>
+    <div class="card">
+      <p>Länken finns inte, är redan använd eller har gått ut.</p>
+      <div class="row">
+        <a class="button button-secondary" href="/bilar">Till mina bilar</a>
+      </div>
+    </div>
+  {% elif accepted or already_member %}
+    <h1 class="display">{{ car.name }}</h1>
+    <div class="card">
+      <p class="badge">Redan med</p>
+      <p>Du är medlem i {{ car.name }} redan.</p>
+      <div class="row">
+        <a class="button" href="/app">Öppna bilen</a>
+        <a class="button button-secondary" href="/bilar">Alla mina bilar</a>
+      </div>
+    </div>
+  {% elif not usable %}
+    <h1 class="display">{{ car.name }}</h1>
+    <div class="card">
+      <p class="badge">Gått ut</p>
+      <p>Inbjudan till {{ car.name }} är redan använd eller har gått ut. Be om en ny länk.</p>
+      <div class="row">
+        <a class="button button-secondary" href="/bilar">Till mina bilar</a>
+      </div>
+    </div>
+  {% else %}
+    <h1 class="display">{{ car.name }}</h1>
+    <div class="card">
+      <p class="badge">Du är inbjuden</p>
+      <p>
+        {% if inviter %}{{ inviter }} har bjudit in dig{% else %}Du har blivit inbjuden{% endif %}
+        till bilen <strong>{{ car.name }}</strong>{% if car.plate %} ({{ car.plate }}){% endif %}.
+      </p>
+      <p class="muted">Du ser bilens position och kan logga när den flyttas.</p>
+      <form method="post" action="/inbjudan/{{ token }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit">Gå med</button>
+      </form>
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

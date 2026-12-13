@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -37,6 +38,24 @@ def parse_iso(text: str) -> datetime:
     """Read a stored timestamp back, assuming UTC when the offset is missing."""
     moment = datetime.fromisoformat(text)
     return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment
+
+
+@contextmanager
+def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    """Explicit transaction for the multi-statement invariants (21, 22, 16).
+
+    Connections run in autocommit (``isolation_level=None``), so several statements are
+    only atomic when wrapped — and "the creator becomes owner", "ownership is transferred,
+    never orphaned" and "accepting an invite adds exactly one membership" all need that.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield conn
+    except BaseException:
+        conn.rollback()
+        raise
+    else:
+        conn.commit()
 
 
 def connect(settings: Settings) -> sqlite3.Connection:

@@ -146,6 +146,13 @@ def as_admin(client: TestClient, admin_user: users.User) -> TestClient:
 
 @pytest.fixture
 def as_member(client: TestClient, member_user: users.User) -> TestClient:
-    response = login(client, MEMBER_USERNAME, MEMBER_PASSWORD)
+    """A **separate** browser for the member.
+
+    Two fixtures over the same TestClient would share one cookie jar, so "as_member" would
+    silently replace the admin's session and every assertion about who sees what would be
+    testing the same person twice.
+    """
+    other = TestClient(client.app)
+    response = login(other, MEMBER_USERNAME, MEMBER_PASSWORD)
     assert response.status_code == 303, response.text
-    return client
+    return other

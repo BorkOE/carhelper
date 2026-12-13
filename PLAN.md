@@ -335,6 +335,7 @@ Decision D7 stands: push + email in v1; `notify/whatsapp.py` exists as an interf
 | `GET /app` | member | Map + selected car's state + deadline card + "Parkera här" + move/end actions |
 | `GET /bilar` | user | The cars you belong to: name, plate, role, open parking; create a car; leave a car |
 | `GET /bilar/<id>` | member | Car settings (owner/admin: name, plate, permit area, members, invite link) |
+| `POST /bilar`, `POST /bilar/<id>`, `POST /bilar/<id>/…` | member/owner | The same actions as server-rendered forms (create, edit, invite, remove, hand over, archive, leave) — no JavaScript needed |
 | `GET /inbjudan/<token>` | user | Accept an invite: shows the car + inviter, one button |
 | – (sheet inside `/app`) | member | Logging flow: GPS or pin+time → confirm kerb → save; a full-screen sheet, not a route |
 | `GET /historik` | member | Parking history for the selected car: who, when, where, how long, deadline, ended how |
@@ -759,7 +760,8 @@ closed **at the new `parked_at`** with `ended_reason='superseded'`, in the same 
 | POST | `/api/cars/{car_id}/archive` | owner/admin | – | 204; the car leaves the switcher, its history stays readable |
 | POST | `/api/cars/{car_id}/invites` | owner/admin | `{role?}` | 201 `{token, expires_at}` (the token is shown once) |
 | POST | `/api/invites/{token}/accept` | user | – | 200 membership; 410 for a used/expired token, 409 if already a member |
-| DELETE | `/api/cars/{car_id}/members/{user_id}` | owner/admin | – | 204; 409 for the last owner (invariant 21) |
+| POST | `/api/cars/{car_id}/owner` | owner/admin | `{user_id}` | 200; ownership moves in one transaction (409 for a non-member) |
+| DELETE | `/api/cars/{car_id}/members/{user_id}` | owner/admin (or yourself) | – | 204; 409 for the last owner (invariant 21) |
 | GET | `/api/cars/{car_id}/rules/geojson` | member | `bbox=minLon,minLat,maxLon,maxLat` | GeoJSON FeatureCollection (viewport only) |
 | GET | `/api/cars/{car_id}/rules/nearby` | member | `lat, lon` | `{miljo:[{gid,distance_m,day,tid,text,next_ban}], sections:[{gid,distance_m,areas,taxa}], in_permit_area}` |
 | POST | `/api/cars/{car_id}/parkings` | member | `{lat, lon, position_source: "gps"\|"pin", accuracy_m?, parked_at? (ISO-8601 local, default now), section_gid?, chosen_gids?[], note?}` | 201 parking (incl. `logged_at`, `time_source`, deadline); 409 when `parked_at` precedes the open parking's `parked_at` (body carries both) |
@@ -822,9 +824,12 @@ carhelper/
 │   ├── security.py            # scrypt, sessions, CSRF tokens, one-time passwords
 │   ├── users.py               # user rows, authentication, login-attempt ledger
 │   ├── auth.py                # login/logout/password pages + admin API (router)
-│   ├── web.py                 # route classification, render(), api_error()
+│   ├── cars.py                # car rows, membership lookups, the selected car
+│   ├── members.py             # add/revoke/transfer, last-owner guard
+│   ├── invites.py             # single-use invite tokens (hash only), accept rules
+│   ├── garage.py              # car/member/invite pages + API (router)
+│   ├── web.py                 # route classification, render(), car authorisation
 │   ├── parkings.py  feedback.py
-│   ├── cars.py  members.py  invites.py      # multi-car + membership (D18)
 │   ├── geo.py                 # projection, point-segment, candidate queries
 │   ├── rules.py               # area-code normaliser, rule matching, next-ban
 │   ├── deadlines.py           # pure deadline engine (§9.1)
@@ -858,7 +863,7 @@ Status table (update on every commit that completes a phase):
 | 1 | Geodata pipeline + spatial query | **done** |
 | 2 | Deadline engine | **done** |
 | 3 | Auth, users, admin bootstrap | **done** |
-| 4 | Cars, membership, invitations | todo |
+| 4 | Cars, membership, invitations | **done** |
 | 5 | Parking log flow + map UI | todo |
 | 6 | Notifications + worker | todo |
 | 7 | Feedback, admin dashboard, PWA polish | todo |
@@ -976,23 +981,29 @@ an admin-created user is forced to change the password on first login.
 
 **Goal:** a user belongs to zero or more cars and only ever sees those; ownership and invites are safe.
 
-- [ ] `cars.py`: create (the creator becomes owner in one transaction), list for a user, edit name/plate/permit
+**Status: done (2026-12-13).** Verified end to end against a live server (18/18 scripted checks over real
+HTTP): `create-car` on the shell, then one invite link yields a second user who sees exactly that car; a
+non-member's `GET /api/cars/{id}/state` is 404; the invite re-clicked is idempotent, and 410 for a third
+person; a member's `PATCH /api/cars/{id}` is 403; removing the only owner is 409; and the plaintext invite
+token is absent from the database file (and its `-wal`). 284 tests; the pages were checked at 390 × 844.
+
+- [x] `cars.py`: create (the creator becomes owner in one transaction), list for a user, edit name/plate/permit
       (owner or admin), archive; resolve the selected car from the `car` cookie, re-checked against membership
       with a fallback to the user's first car.
-- [ ] `members.py` / `invites.py`: invite creation (32-byte random token, only its SHA-256 stored, 14-day
+- [x] `members.py` / `invites.py`: invite creation (32-byte random token, only its SHA-256 stored, 14-day
       expiry, role `member`/`owner`), accept via `/inbjudan/<token>` (410 used/expired, 409 already a member),
       revoke a member (409 for the last owner), transfer ownership in one transaction.
-- [ ] One authorisation helper used by every car route: `require_member(car_id)` → **404** for a non-member,
+- [x] One authorisation helper used by every car route: `require_member(car_id)` → **404** for a non-member,
       `require_owner(car_id)` → **403** for a member; HTML gates answer 302, JSON gates 401/403, per §10.
-- [ ] Pages: `/bilar` (list, create, join), `/bilar/<id>` (owner settings: name, plate, permit area + days,
+- [x] Pages: `/bilar` (list, create, join), `/bilar/<id>` (owner settings: name, plate, permit area + days,
       member list, invite link with copy button), `/inbjudan/<token>`.
-- [ ] `cli.py create-car --name … --owner <username> [--permit-area GK-Z]` so the first car exists without a
+- [x] `cli.py create-car --name … --owner <username> [--permit-area GK-Z]` so the first car exists without a
       browser.
-- [ ] Empty states on `/app` and `/bilar` for a user with no cars (`Skapa bil` / `Jag har en inbjudan`).
-- [ ] Tests for the §10 matrix: member of another car gets 404 on state/parkings/history; member gets 403 on
+- [x] Empty states on `/app` and `/bilar` for a user with no cars (`Skapa bil` / `Jag har en inbjudan`).
+- [x] Tests for the §10 matrix: member of another car gets 404 on state/parkings/history; member gets 403 on
       invite/edit/revoke; last owner cannot be removed; invite is single-use, expires, and the database file
       contains no plaintext token.
-- [ ] Test that an archived car leaves `/api/cars` while its history stays readable for its members.
+- [x] Test that an archived car leaves `/api/cars` while its history stays readable for its members.
 
 **Acceptance:** `create-car` plus one invite link yields a second user who sees only that car; a non-member's
 `GET /api/cars/{id}/state` is 404; a used invite is 410; a member's `PATCH /api/cars/{id}` is 403; removing the
@@ -1181,6 +1192,12 @@ still fire exactly once; `dataset_meta.fetched_at` advances within 24 h without 
 | 2026-12-13 | 3 | `index.html` deleted; `/` redirects per §7.1 and the design copy lives on `/login` | The phase-0 placeholder was the last thing rendering at `/`; keeping it would leave two "home pages" | `tests/test_health.py` updated |
 | 2026-12-13 | 3 | `create-admin` applies the schema first | On a fresh install the database file does not exist yet, and the acceptance is "run `create-admin`, then log in" before the app has ever booted | Idempotent `init_db()`; covered by the CLI test on an empty data dir |
 | 2026-12-13 | 3 | Usernames are normalised to lower case and limited to `[a-z0-9._-]{2,32}`; passwords to ≥ 10 characters, no leading/trailing space | The table is `COLLATE NOCASE`, so a stored "Oskar" and a typed "oskar" are the same account — normalising at the edge removes a class of confusion; the password floor is the only policy the app claims | `users.check_username` / `security.password_problem`, both tested |
+| 2026-12-13 | 4 | Car routes live in a new `garage.py`; `cars.py`/`members.py`/`invites.py` hold only the data layer | One router per phase keeps `app.py` a factory instead of a 1 500-line file; the naming follows phase 3 (`auth.py` = identity routes) | §11 layout updated |
+| 2026-12-13 | 4 | `POST /api/cars/{car_id}/owner` added | §12 asks for "transfer ownership in one transaction" and §10 had no route for a role change. It refuses a non-member (409) and never leaves the car ownerless | §10 row; `members.transfer_owner` / `promote_owner` |
+| 2026-12-13 | 4 | `GET /api/cars/{id}/state` exists in this phase but reports only car, role, open parking and `server_time` (`deadline: null`) | The phase's own acceptance needs it for the 404 rule; phase 5 adds the deadline and rule set to the same route | §15 note here; phase 5's tasks unchanged |
+| 2026-12-13 | 4 | The invite link is rendered into the car page after `POST /bilar/<id>/inbjudan` instead of being passed through a redirect URL | A token in a query string would land in our own request log (`app.py` logs every path) and in browser history — the whole point of storing only its hash | `garage.create_invite_page`; the JSON route returns the link in the body |
+| 2026-12-13 | 4 | Every page action has both a server-rendered form **and** the JSON route | The forms work with JavaScript disabled (the fallback the map cannot give), while §10's contract stays the single documented API. Both are thin wrappers over the same data layer | `garage.py`; tests cover both paths |
+| 2026-12-13 | 4 | An invite with `role: "owner"` transfers ownership on accept | "Invite someone as the new owner" is the only way a second person can take over without the old owner acting twice; doing it in the accept transaction keeps invariant 21 | `invites.accept` → `members.promote_owner` |
 
 ---
 
@@ -1195,6 +1212,7 @@ still fire exactly once; `dataset_meta.fetched_at` advances within 24 h without 
 | 2026-12-12 | **Plan change (user request):** R17/D18 — several cars with per-car membership and single-use invite links. New tables `car_members`/`car_invites` (+ `cars.created_by`, `cars.archived_at`), invariants 20–25, car-scoped API routes with a 404-to-non-member rule and an expanded authorisation matrix, `/bilar` and `/inbjudan/<token>` screens, a car switcher on `/app` (cookie re-validated server-side), notifications addressed to a parking's car members, a new **phase 4** (cars/membership/invitations) with phases 5–9 renumbered, and Q11 resolved ("no retro logging before the open parking, not even by an admin"). `SCHEMA_VERSION` bumped to 3. |
 | 2026-12-13 | Phase 2 done: `deadlines.py` (`compute` → `Deadline` with state/instant/reason/kind/trigger plus sorted candidates, `warn_times` with the 07:00 floor and drop-not-clamp suppression), the §9.2 table as `DEADLINE_CASES` in `cli.py` with a `deadline-table` subcommand that needs no secrets, `test_deadlines.py` (13 table rows, month-end, both DST directions, three backdating cases, 200-case property test, AST check that the module never reads a clock), a test that parses §9.2 out of this file and diffs it against the engine, `pytest-cov` + `make cov`; 162 tests, `deadlines.py` at 100 % coverage. §9.2's case L corrected (§15). |
 | 2026-12-13 | Phase 3 done: `security.py` (scrypt n=2¹⁵ with the `maxmem` the parameters need, `scrypt$n$r$p$salt$hash` storage, SHA-256 session tokens, CSRF double submit, one-time passwords, timing-equalised failed logins), `users.py` (create/disable/admin/reset with a last-admin guard, username and password rules, the `login_attempts` lockout), `auth.py` router (login, logout, `/byt-losenord`, forced change, `/app` shell, `/admin` + `/admin/anvandare`, the admin JSON API), `web.py` (route classification the tests police, `render()`, `api_error()`), the guard middleware (`request.state.user`, admin gate, 302/401/403, CSRF for `/api`, forced password change), `cli.py create-admin` (env/stdin, `--force`, creates the schema), `login.html`/`app.html`/`password.html`/`admin*.html` + form/table CSS, `index.html` removed; 233 tests, `security.py` 98 %. |
+| 2026-12-13 | Phase 4 done: `cars.py` (create with the owner row in one transaction, list, update/archive, the `car` cookie resolved against membership), `members.py` (add/resurrect, revoke with the last-owner guard, `promote_owner` + `transfer_owner`), `invites.py` (32-byte token, hash-only storage, 14-day expiry, idempotent accept, 410/409 rules, owner-invites transfer), `garage.py` (pages `/bilar`, `/bilar/<id>`, `/inbjudan/<token>` with server-rendered forms **and** §10's JSON routes, plus `POST /api/cars/{id}/owner`), `db.transaction()` helper, `web.car_for_member`/`car_for_owner` (404/403 per invariant 20), `/inbjudan` added to the protected prefixes, `cli.py create-car`, three templates, 284 tests; verified over real HTTP 18/18 and at 390 × 844. |
 
 ---
 

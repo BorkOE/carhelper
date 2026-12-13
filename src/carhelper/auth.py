@@ -13,8 +13,8 @@ Every failure the user can cause comes back as Swedish text: a sentence on a pag
 
 from __future__ import annotations
 
-import json
 import logging
+from contextlib import closing
 from datetime import UTC, datetime
 from typing import Any
 
@@ -22,20 +22,20 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import users
+from . import cars, users
 from .config import Settings
 from .db import connect
+from .garage import CAR_COOKIE
 from .security import (
     SESSION_COOKIE,
     Session,
     create_session,
-    csrf_matches,
     generate_one_time_password,
     revoke_session,
     revoke_user_sessions,
 )
 from .users import LoginStatus, User, UserError
-from .web import api_error, current_user, render
+from .web import api_error, current_user, json_body, render, require_form_csrf
 
 log = logging.getLogger("carhelper.auth")
 
@@ -69,21 +69,6 @@ def _safe_next(value: str | None) -> str:
     if candidate.startswith("/") and not candidate.startswith(("//", "/\\")):
         return candidate
     return ""
-
-
-def _require_form_csrf(request: Request, submitted: Any) -> None:
-    if not csrf_matches(str(submitted or ""), getattr(request.state, "csrf_token", None)):
-        raise StarletteHTTPException(status_code=403, detail=STALE_FORM_ERROR)
-
-
-async def _json_body(request: Request) -> dict[str, Any]:
-    try:
-        data = await request.json()
-    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-        raise StarletteHTTPException(status_code=400, detail="Ogiltig förfrågan.") from exc
-    if not isinstance(data, dict):
-        raise StarletteHTTPException(status_code=400, detail="Ogiltig förfrågan.")
-    return data
 
 
 async def _form(request: Request) -> Any:
@@ -137,7 +122,7 @@ async def login_page(request: Request, next: str = "") -> Any:
 async def login_submit(request: Request) -> Any:
     settings = _settings(request)
     form = await _form(request)
-    _require_form_csrf(request, form.get("csrf_token"))
+    require_form_csrf(request, form.get("csrf_token"))
 
     username = str(form.get("username") or "").strip()
     password = str(form.get("password") or "")
@@ -196,7 +181,7 @@ async def login_submit(request: Request) -> Any:
 @router.post("/logga-ut")
 async def logout(request: Request) -> Any:
     form = await _form(request)
-    _require_form_csrf(request, form.get("csrf_token"))
+    require_form_csrf(request, form.get("csrf_token"))
     conn = connect(_settings(request))
     try:
         revoke_session(conn, getattr(request.state, "session_token", None))
@@ -212,7 +197,12 @@ async def logout(request: Request) -> Any:
 
 @router.get("/app")
 async def app_page(request: Request) -> Any:
-    return render(request, "app.html", user=current_user(request))
+    user = current_user(request)
+    with closing(connect(_settings(request))) as conn:
+        summaries = cars.list_for_user(conn, user.id)
+        car = cars.selected(conn, user.id, request.cookies.get(CAR_COOKIE))
+        role = cars.role_of(conn, car.id, user.id) if car else None
+    return render(request, "app.html", user=user, cars=summaries, car=car, role=role)
 
 
 @router.get("/byt-losenord")
@@ -226,7 +216,7 @@ async def password_submit(request: Request) -> Any:
     settings = _settings(request)
     user = current_user(request)
     form = await _form(request)
-    _require_form_csrf(request, form.get("csrf_token"))
+    require_form_csrf(request, form.get("csrf_token"))
 
     current = str(form.get("current") or "")
     new = str(form.get("new") or "")
@@ -306,7 +296,7 @@ async def admin_users_page(request: Request) -> Any:
 
 @router.post("/api/admin/users", status_code=201)
 async def create_user(request: Request) -> Any:
-    data = await _json_body(request)
+    data = await json_body(request)
     admin = current_user(request)
     now = _now()
     password = generate_one_time_password()
@@ -353,7 +343,7 @@ async def reset_user_password(user_id: int, request: Request) -> Any:
 
 @router.post("/api/admin/users/{user_id}/disable")
 async def disable_user(user_id: int, request: Request) -> Any:
-    data = await _json_body(request)
+    data = await json_body(request)
     admin = current_user(request)
     disabled = bool(data.get("disabled"))
     if disabled and user_id == admin.id:
@@ -373,7 +363,7 @@ async def disable_user(user_id: int, request: Request) -> Any:
 
 @router.post("/api/admin/users/{user_id}/admin")
 async def toggle_user_admin(user_id: int, request: Request) -> Any:
-    data = await _json_body(request)
+    data = await json_body(request)
     admin = current_user(request)
     is_admin = bool(data.get("is_admin"))
     if not is_admin and user_id == admin.id:
@@ -396,7 +386,7 @@ async def toggle_user_admin(user_id: int, request: Request) -> Any:
 
 @router.post("/api/password")
 async def change_password_api(request: Request) -> Any:
-    data = await _json_body(request)
+    data = await json_body(request)
     user = current_user(request)
     now = _now()
 

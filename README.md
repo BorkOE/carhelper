@@ -4,9 +4,9 @@ En app för några bilar och människorna som delar dem: var står bilen, vem fl
 **när måste den flyttas** för att slippa bot? Man blir inbjuden till en bil och ser bara de bilar man
 tillhör.
 
-**Status: fas 3 klar** (geodata, databas, regelmotor, inloggning och konton). Planen — beslut, research, faser —
-ligger i [`PLAN.md`](PLAN.md); den ursprungliga idén i [`design.md`](design.md); datakällor och egenheter i
-[`docs/DATA.md`](docs/DATA.md).
+**Status: fas 4 klar** (geodata, regelmotor, inloggning, bilar med medlemmar och inbjudningar). Planen — beslut,
+research, faser — ligger i [`PLAN.md`](PLAN.md); den ursprungliga idén i [`design.md`](design.md); datakällor och
+egenheter i [`docs/DATA.md`](docs/DATA.md).
 
 ## Kärnan
 
@@ -45,10 +45,14 @@ make status                  # vad som är inläst och när
 
 # första kontot (det finns ingen registrering — invariant 10)
 CARHELPER_ADMIN_PASSWORD='…' uv run python -m carhelper.cli create-admin --username oskar
+
+# första bilen utan webbläsare (ägaren måste finnas)
+uv run python -m carhelper.cli create-car --name Volvon --owner oskar --permit-area GK-Z
 ```
 
 Första inloggningen: admin skapar konton på `/admin/anvandare` och får ett engångslösenord som visas **en**
-gång; mottagaren tvingas byta det vid första inloggningen.
+gång; mottagaren tvingas byta det vid första inloggningen. Bilar skapas på `/bilar`, och en medlem bjuds in med
+en engångslänk från bilens sida (`/bilar/<id>`).
 
 Appen **vägrar starta** utan `SECRET_KEY` (≥ 32 tecken) och skriver en rad med kommandot som
 genererar en. Testerna bygger sin egen `Settings` och rör aldrig repots `.env`.
@@ -66,6 +70,10 @@ genererar en. Testerna bygger sin egen `Settings` och rör aldrig repots `.env`.
   **hoppas över**, flyttas aldrig framåt (invariant 18); statuskortet visar ändå en passerad deadline.
 - Varje ny rutt måste klassas i `web.py` (`PROTECTED_PREFIXES`/`ADMIN_PREFIXES`), annars failar
   `test_every_route_is_classified`. Skyddet sitter i middleware (`request.state.user`), inte i varje handler.
+- Bilrutter går genom `web.car_for_member` (404 för icke-medlem, invariant 20) eller `web.car_for_owner`
+  (404 för främling, 403 för medlem, admin släpps igenom). Ingen handler får räkna ut det själv.
+- Flerstegsinvariants (ägarskap, inbjudningar, stängning av föregående parkering) skrivs i `db.transaction()` —
+  anslutningen är i autocommit, så två satser är bara atomiska inuti den.
 - JSON-fel är alltid `{"error": {"code": …, "message": "<svensk text>"}}` via `web.api_error()`; sidor renderas
   via `web.render()` så att användare, CSRF-token och version alltid finns i kontexten.
 - CSRF: formulär skickar `csrf_token` som dolt fält (handlern verifierar), `/api/*` skickar `X-CSRF-Token`.

@@ -350,6 +350,29 @@ button.quiet {
   word-break: break-all;
 }
 
+.form-notice {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--ok);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+  color: var(--ok);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.plain-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dimmed {
+  opacity: 0.65;
+}
+
 @media (max-width: 430px) {
   .table thead {
     display: none;

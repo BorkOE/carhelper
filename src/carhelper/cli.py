@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
-from . import users
+from . import cars, users
 from .config import ConfigError, Settings
 from .db import connect, init_db
 from .deadlines import Deadline, DeadlineState, WarningTimes, compute, warn_times
@@ -374,6 +374,38 @@ def _cmd_create_admin(args: argparse.Namespace, settings: Settings) -> int:
     return 0
 
 
+def _cmd_create_car(args: argparse.Namespace, settings: Settings) -> int:
+    """Create the first car without a browser, and make an existing user its owner."""
+    now = datetime.now(UTC)
+    init_db(settings)
+    conn = connect(settings)
+    try:
+        owner = users.get_by_username(conn, args.owner)
+        if owner is None:
+            print(f"{PROG}: användaren {args.owner!r} finns inte.", file=sys.stderr)
+            return 2
+        try:
+            car = cars.create(
+                conn,
+                name=args.name,
+                owner_id=owner.id,
+                now=now,
+                plate=args.plate,
+                permit_area=args.permit_area,
+                permit_max_days=args.permit_days,
+            )
+        except cars.CarError as exc:
+            print(f"{PROG}: {exc}", file=sys.stderr)
+            return 2
+        print(
+            f"ok: bilen {car.name} skapad (id {car.id}, ägare {owner.username}"
+            f"{', boendekod ' + car.permit_area if car.permit_area else ''})"
+        )
+    finally:
+        conn.close()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=PROG, description="Carhelper maintenance CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -418,6 +450,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="create another admin (or reset this one) even though an admin already exists",
     )
     admin_parser.set_defaults(func=_cmd_create_admin)
+
+    car_parser = sub.add_parser("create-car", help="create a car and make a user its owner")
+    car_parser.add_argument("--name", required=True)
+    car_parser.add_argument("--owner", required=True, help="existing username of the owner")
+    car_parser.add_argument("--plate", default=None)
+    car_parser.add_argument("--permit-area", default=None, help="e.g. GK-Z")
+    car_parser.add_argument("--permit-days", default=None, help="max stay in the permit area")
+    car_parser.set_defaults(func=_cmd_create_car)
     return parser
 
 

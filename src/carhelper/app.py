@@ -24,7 +24,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Match
 
-from . import __version__, auth
+from . import __version__, auth, garage
 from .config import Settings
 from .db import connect, init_db
 from .security import (
@@ -271,6 +271,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return render(request, "error.html", status=500, message=message, status_code=500)
 
     app.include_router(auth.router)
+    app.include_router(garage.router)
 
     @app.get("/healthz", include_in_schema=False)
     async def healthz(request: Request) -> dict[str, object]:

@@ -176,3 +176,51 @@ def test_create_admin_never_accepts_a_password_on_the_command_line(cli_env: Sett
     """argv is world-readable via ps, so there is deliberately no --password flag."""
     with pytest.raises(SystemExit):
         cli.main(["create-admin", "--username", "oskar", "--password", "hemligt-losenord"])
+
+
+# --- create-car (phase 4) -----------------------------------------------------------
+
+
+def test_create_car_needs_the_owner_to_exist(cli_env: Settings, capsys) -> None:
+    assert cli.main(["create-car", "--name", "Volvon", "--owner", "finnsinte"]) == 2
+    assert "finns inte" in capsys.readouterr().err
+
+
+def test_create_car_makes_the_owner_and_prints_the_code(
+    cli_env: Settings, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    from carhelper import cars
+
+    monkeypatch.setenv(cli.ADMIN_PASSWORD_ENV, "forsta-admin-losenord")
+    assert cli.main(["create-admin", "--username", "oskar"]) == 0
+    capsys.readouterr()
+
+    assert (
+        cli.main(
+            [
+                "create-car",
+                "--name",
+                "Volvon",
+                "--owner",
+                "oskar",
+                "--permit-area",
+                "GK-Z",
+                "--plate",
+                "abc 123",
+            ]
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "Volvon" in out and "GK-Z" in out
+
+    conn = connect(cli_env)
+    try:
+        owner = users.get_by_username(conn, "oskar")
+        assert owner is not None
+        listed = cars.list_for_user(conn, owner.id)
+        assert len(listed) == 1
+        assert listed[0].car.plate == "ABC 123"
+        assert listed[0].role == "owner"
+    finally:
+        conn.close()
