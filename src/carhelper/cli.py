@@ -1,32 +1,40 @@
-"""Command line entry points: ``ingest``, ``near``, ``status``, ``deadline-table``.
+"""Command line entry points: ``ingest``, ``near``, ``status``, ``deadline-table``,
+``create-admin``.
 
     uv run python -m carhelper.cli ingest [--source miljoparkering=file:…] [--force] [--report]
     uv run python -m carhelper.cli near --lat 55.602857 --lon 12.977609
     uv run python -m carhelper.cli status
     uv run python -m carhelper.cli deadline-table
+    CARHELPER_ADMIN_PASSWORD=… uv run python -m carhelper.cli create-admin --username oskar
 
 ``ingest`` is what the daily worker and phase 7's deployment call; ``near`` is the
 verification tool for PLAN.md §9.3; ``deadline-table`` prints §9.2 from the engine so a
-later agent can diff the plan against the code.
+later agent can diff the plan against the code; ``create-admin`` is the only way an install
+gets its first account (invariant 10 — there is no signup route).
 """
 
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
+import os
 import sys
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
+from . import users
 from .config import ConfigError, Settings
-from .db import connect
+from .db import connect, init_db
 from .deadlines import Deadline, DeadlineState, WarningTimes, compute, warn_times
 from .geo import nearby
 from .ingest import MILJOPARKERING, PARKERINGSAVGIFTER, IngestError, IngestReport, ingest
 from .rules import Ban, format_window, ordinal_sv
+from .security import revoke_user_sessions
 
 PROG = "carhelper"
+ADMIN_PASSWORD_ENV = "CARHELPER_ADMIN_PASSWORD"
 
 
 def _print_report(report: IngestReport) -> None:
@@ -290,6 +298,82 @@ def _cmd_deadline_table(args: argparse.Namespace, settings: Settings | None) -> 
     return 0
 
 
+def _read_admin_password() -> str | None:
+    """The password from the environment, stdin or a prompt — never from argv.
+
+    argv is visible to every process on the machine (``ps``), which is why the plan forbids
+    it; the environment is the documented non-interactive path (§12 phase 3).
+    """
+    from_env = os.environ.get(ADMIN_PASSWORD_ENV)
+    if from_env:
+        return from_env
+
+    if not sys.stdin.isatty():
+        line = sys.stdin.readline().strip()
+        if not line:
+            print(
+                f"{PROG}: no password. Set {ADMIN_PASSWORD_ENV} or pipe one on stdin.",
+                file=sys.stderr,
+            )
+        return line or None
+
+    first = getpass.getpass("Lösenord: ")
+    if first != getpass.getpass("Lösenord igen: "):
+        print(f"{PROG}: lösenorden är inte lika.", file=sys.stderr)
+        return None
+    return first
+
+
+def _cmd_create_admin(args: argparse.Namespace, settings: Settings) -> int:
+    """Create the first admin, or (idempotently) reset the password of an existing user."""
+    now = datetime.now(UTC)
+    # A fresh install has no database file yet; the schema is what the app would create at
+    # boot, so the first admin can be made before the container has ever started.
+    init_db(settings)
+    conn = connect(settings)
+    try:
+        admins = users.count_admins(conn)
+        if admins and not args.force:
+            print(
+                f"{PROG}: det finns redan {admins} admin. Kör med --force för att skapa en till "
+                "eller återställa lösenordet.",
+                file=sys.stderr,
+            )
+            return 2
+
+        password = _read_admin_password()
+        if password is None:
+            return 2
+
+        existing = users.get_by_username(conn, args.username)
+        try:
+            if existing is None:
+                user = users.create_user(
+                    conn,
+                    username=args.username,
+                    display_name=args.display_name or args.username,
+                    password=password,
+                    now=now,
+                    is_admin=True,
+                )
+                print(f"ok: admin {user.username} skapad")
+            else:
+                users.check_password(password)
+                users.set_password(conn, existing.id, password, now=now)
+                user = users.set_admin(conn, existing.id, True)
+                revoked = revoke_user_sessions(conn, existing.id)
+                print(
+                    f"ok: {user.username} fanns redan — lösenord uppdaterat "
+                    f"({revoked} session(er) avslutade)"
+                )
+        except users.UserError as exc:
+            print(f"{PROG}: {exc}", file=sys.stderr)
+            return 2
+    finally:
+        conn.close()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=PROG, description="Carhelper maintenance CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -324,6 +408,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="print the PLAN.md §9.2 deadline table from the engine (no DB, no secrets)",
     )
     table_parser.set_defaults(func=_cmd_deadline_table, needs_settings=False)
+
+    admin_parser = sub.add_parser("create-admin", help="bootstrap or reset the first admin")
+    admin_parser.add_argument("--username", required=True)
+    admin_parser.add_argument("--display-name", default=None)
+    admin_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="create another admin (or reset this one) even though an admin already exists",
+    )
+    admin_parser.set_defaults(func=_cmd_create_admin)
     return parser
 
 

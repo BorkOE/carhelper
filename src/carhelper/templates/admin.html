@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+
+{% block title %}Admin · Vart fan är bilen?!{% endblock %}
+
+{% block masthead_tools %}
+<form method="post" action="/logga-ut" class="inline">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <button type="submit" class="quiet">Logga ut</button>
+</form>
+{% endblock %}
+
+{% block content %}
+<section class="stack">
+  <p class="eyebrow">Admin</p>
+  <h1 class="display">Admin</h1>
+
+  <div class="card">
+    <p>
+      {{ user_count }} konto{{ "" if user_count == 1 else "n" }}, varav
+      {{ admin_count }} admin{{ "" if admin_count == 1 else "s" }}.
+    </p>
+    <div class="row">
+      <a class="button" href="/admin/anvandare">Användare</a>
+      <a class="button button-secondary" href="/app">Tillbaka</a>
+    </div>
+  </div>
+
+  <div class="card">
+    <p class="badge">Fas 7</p>
+    <p class="muted">
+      Datasetens ålder, inläsningsresultat, databasstorlek och feedbackinkorgen hamnar här i fas 7.
+    </p>
+  </div>
+</section>
+{% endblock %}

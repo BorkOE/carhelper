@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import Request
@@ -18,6 +19,24 @@ SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
 # Bumped when the schema changes. There is no migration machinery yet: while the app is
 # unreleased, a bump means "delete data/carhelper.db and re-run the ingest" (PLAN.md §15).
 SCHEMA_VERSION = "3"
+
+
+def utc_iso(moment: datetime) -> str:
+    """Canonical storage form: UTC, ISO 8601, seconds — ``2026-12-12T15:30:00+00:00``.
+
+    Every timestamp column stores this shape, which is what makes the ``parked_at <=
+    logged_at`` CHECK work lexicographically (PLAN.md invariant 15) and session expiry a
+    simple string comparison.
+    """
+    if moment.tzinfo is None:
+        raise ValueError("utc_iso() needs a timezone-aware datetime")
+    return moment.astimezone(UTC).isoformat(timespec="seconds")
+
+
+def parse_iso(text: str) -> datetime:
+    """Read a stored timestamp back, assuming UTC when the offset is missing."""
+    moment = datetime.fromisoformat(text)
+    return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment
 
 
 def connect(settings: Settings) -> sqlite3.Connection:

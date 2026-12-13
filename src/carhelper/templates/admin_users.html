@@ -1,0 +1,161 @@
+{% extends "base.html" %}
+
+{% block title %}Användare · Vart fan är bilen?!{% endblock %}
+
+{% block masthead_tools %}
+<form method="post" action="/logga-ut" class="inline">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <button type="submit" class="quiet">Logga ut</button>
+</form>
+{% endblock %}
+
+{% block content %}
+<section class="stack">
+  <p class="eyebrow"><a href="/admin">Admin</a> · användare</p>
+  <h1 class="display">Användare</h1>
+
+  <div class="card" id="result" hidden>
+    <p class="badge">Engångslösenord</p>
+    <p>Ge det här till personen. Det visas <strong>bara en gång</strong> och måste bytas vid första inloggningen.</p>
+    <p class="one-time" id="result-password"></p>
+  </div>
+
+  <p class="form-error" id="error" role="alert" hidden></p>
+
+  <div class="card">
+    <table class="table">
+      <thead>
+        <tr><th>Användare</th><th>Namn</th><th>Roll</th><th>Status</th><th></th></tr>
+      </thead>
+      <tbody>
+      {% for one in users %}
+        <tr>
+          <td>{{ one.username }}</td>
+          <td>{{ one.display_name }}</td>
+          <td>{% if one.is_admin %}admin{% else %}medlem{% endif %}</td>
+          <td>
+            {% if one.is_disabled %}<span class="tag tag-danger">avstängd</span>
+            {% elif one.must_change_password %}<span class="tag">måste byta lösenord</span>
+            {% else %}<span class="tag tag-ok">aktiv</span>{% endif %}
+          </td>
+          <td class="actions">
+            <button type="button" class="quiet" data-reset="{{ one.id }}">Nytt lösenord</button>
+            <button type="button" class="quiet" data-disable="{{ one.id }}" data-disabled="{{ 1 if one.is_disabled else 0 }}">
+              {{ "Aktivera" if one.is_disabled else "Stäng av" }}
+            </button>
+            <button type="button" class="quiet" data-admin="{{ one.id }}" data-is-admin="{{ 1 if one.is_admin else 0 }}">
+              {{ "Ta bort admin" if one.is_admin else "Gör till admin" }}
+            </button>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <form class="card" id="create-user" novalidate>
+    <p class="badge">Nytt konto</p>
+    <label class="field">
+      <span>Användarnamn</span>
+      <input name="username" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+      <small class="hint">a–z, 0–9, punkt, bindestreck eller understreck.</small>
+    </label>
+    <label class="field">
+      <span>Namn</span>
+      <input name="display_name" autocomplete="off" required>
+    </label>
+    <label class="field">
+      <span>E-post (frivilligt)</span>
+      <input name="email" type="email" autocomplete="off">
+    </label>
+    <label class="checkbox">
+      <input type="checkbox" name="is_admin">
+      <span>Admin</span>
+    </label>
+    <button type="submit">Skapa konto</button>
+  </form>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const csrfToken = document.querySelector('meta[name="csrf-token"]').content;
+
+  async function call(path, body) {
+    const response = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
+      body: JSON.stringify(body || {}),
+    });
+    const data = response.status === 204 ? {} : await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error((data.error && data.error.message) || "Något gick fel.");
+    }
+    return data;
+  }
+
+  function showError(message) {
+    const box = document.getElementById("error");
+    box.textContent = message;
+    box.hidden = false;
+  }
+
+  function showPassword(password) {
+    document.getElementById("result-password").textContent = password;
+    document.getElementById("result").hidden = false;
+    document.getElementById("error").hidden = true;
+    document.getElementById("result").scrollIntoView({ block: "center" });
+  }
+
+  async function run(action) {
+    try {
+      document.getElementById("error").hidden = true;
+      const data = await action();
+      if (data && data.one_time_password) {
+        showPassword(data.one_time_password);
+      } else {
+        location.reload();
+      }
+    } catch (error) {
+      showError(error.message);
+    }
+  }
+
+  document.querySelectorAll("[data-reset]").forEach((button) => {
+    button.addEventListener("click", () =>
+      run(() => call(`/api/admin/users/${button.dataset.reset}/reset`)),
+    );
+  });
+
+  document.querySelectorAll("[data-disable]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const disabled = button.dataset.disabled === "1";
+      if (!disabled && !confirm("Stänga av kontot? Personen loggas ut direkt.")) return;
+      run(() =>
+        call(`/api/admin/users/${button.dataset.disable}/disable`, { disabled: !disabled }),
+      );
+    });
+  });
+
+  document.querySelectorAll("[data-admin]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const isAdmin = button.dataset.isAdmin === "1";
+      if (isAdmin && !confirm("Ta bort adminrollen?")) return;
+      run(() => call(`/api/admin/users/${button.dataset.admin}/admin`, { is_admin: !isAdmin }));
+    });
+  });
+
+  document.getElementById("create-user").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    run(() =>
+      call("/api/admin/users", {
+        username: form.username.value,
+        display_name: form.display_name.value,
+        email: form.email.value || null,
+        is_admin: form.is_admin.checked,
+      }),
+    );
+  });
+</script>
+{% endblock %}

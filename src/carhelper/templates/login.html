@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+
+{% block title %}Logga in · Vart fan är bilen?!{% endblock %}
+
+{% block content %}
+<section class="stack">
+  <p class="eyebrow">En app för att hitta biljäveln och undvika parkeringsböter</p>
+  <h1 class="display">Vart fan<br>är bilen?!</h1>
+
+  <form class="card" method="post" action="/login" novalidate>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="next" value="{{ next }}">
+
+    {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+
+    <label class="field">
+      <span>Användarnamn</span>
+      <input
+        name="username"
+        value="{{ username }}"
+        autocomplete="username"
+        autocapitalize="none"
+        autocorrect="off"
+        spellcheck="false"
+        required
+        autofocus
+      >
+    </label>
+
+    <label class="field">
+      <span>Lösenord</span>
+      <input name="password" type="password" autocomplete="current-password" required>
+    </label>
+
+    <button type="submit">Logga in</button>
+  </form>
+
+  <p class="muted">
+    Konton skapas av admin — det finns ingen registrering. Har du glömt lösenordet ber du admin
+    om ett nytt engångslösenord.
+  </p>
+</section>
+{% endblock %}

@@ -45,6 +45,11 @@ def test_plan_defaults_are_the_documented_ones(tmp_path: Path) -> None:
     assert settings.ingest_refresh_hours == 24
     assert settings.timezone == "Europe/Stockholm"
     assert settings.tz.key == "Europe/Stockholm"
+    # Auth and sessions (§9.1, §10, D9).
+    assert settings.session_ttl_days == 14
+    assert settings.login_max_attempts == 5
+    assert settings.login_lockout_minutes == 15
+    assert settings.cookie_secure is True
 
 
 def test_tunables_are_overridable(tmp_path: Path) -> None:

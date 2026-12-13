@@ -1,0 +1,124 @@
+"""HTTP plumbing shared by the app factory and the routers.
+
+One place decides what is public, what needs a session and what needs an admin, so the
+guard middleware and the tests that police it cannot drift apart. Prefix lists are data:
+`tests/test_auth.py::test_every_route_is_classified` walks the real route table and fails
+when a new route belongs to none of them, which is what stops a phase from quietly adding
+an unprotected page.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from typing import Any
+
+from fastapi import Request
+from fastapi.responses import HTMLResponse, JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from . import __version__
+from .users import User
+
+# Reachable without a session. `/` is public because it only decides where to send you.
+PUBLIC_PATHS = frozenset({"/", "/login", "/healthz"})
+PUBLIC_PREFIXES = ("/static/",)
+
+# Anything else that exists as a route must start with one of these. Adding a screen in a
+# later phase means adding its prefix here (and the classification test will say so).
+PROTECTED_PREFIXES = (
+    "/app",
+    "/bilar",
+    "/historik",
+    "/installningar",
+    "/feedback",
+    "/byt-losenord",
+    "/logga-ut",
+    "/api/",
+)
+ADMIN_PREFIXES = ("/admin", "/api/admin/")
+
+# A user who must change their password may still reach these.
+USABLE_WHILE_FORCED = ("/byt-losenord", "/logga-ut")
+
+
+def is_public(path: str) -> bool:
+    return path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIXES)
+
+
+def is_protected(path: str) -> bool:
+    return not is_public(path) and (
+        path.startswith(PROTECTED_PREFIXES) or path.startswith(ADMIN_PREFIXES)
+    )
+
+
+def is_admin_only(path: str) -> bool:
+    return path.startswith(ADMIN_PREFIXES)
+
+
+def wants_json(request: Request) -> bool:
+    return request.url.path.startswith("/api/") or "application/json" in request.headers.get(
+        "accept", ""
+    )
+
+
+def api_error(code: str, message: str, status: int) -> JSONResponse:
+    """The one error envelope from §10: ``{"error": {"code", "message"}}``, message Swedish."""
+    return JSONResponse(
+        {"error": {"code": code, "message": message}},
+        status_code=status,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def render(
+    request: Request,
+    name: str,
+    *,
+    status_code: int = 200,
+    **context: Any,
+) -> HTMLResponse:
+    """Render a template with the values every page needs (user, CSRF token, version)."""
+    context.setdefault("user", getattr(request.state, "user", None))
+    context.setdefault("csrf_token", getattr(request.state, "csrf_token", ""))
+    context.setdefault("version", __version__)
+    templates = request.app.state.templates
+    return templates.TemplateResponse(
+        request=request, name=name, context=context, status_code=status_code
+    )
+
+
+def current_user(request: Request) -> User:
+    """The logged-in user, or a 401. The middleware has already done the real check."""
+    user: User | None = getattr(request.state, "user", None)
+    if user is None:  # pragma: no cover - defence in depth; the guard runs first
+        raise StarletteHTTPException(status_code=401, detail="Du är inte inloggad.")
+    return user
+
+
+def current_user_id(request: Request) -> int:
+    return current_user(request).id
+
+
+def connect_for(request: Request) -> sqlite3.Connection:
+    """A connection for middleware, which has no access to the ``get_db`` dependency."""
+    from .db import connect  # local import keeps the module import graph obvious
+
+    return connect(request.app.state.settings)
+
+
+__all__ = [
+    "ADMIN_PREFIXES",
+    "PROTECTED_PREFIXES",
+    "PUBLIC_PATHS",
+    "PUBLIC_PREFIXES",
+    "USABLE_WHILE_FORCED",
+    "api_error",
+    "connect_for",
+    "current_user",
+    "current_user_id",
+    "is_admin_only",
+    "is_protected",
+    "is_public",
+    "render",
+    "wants_json",
+]

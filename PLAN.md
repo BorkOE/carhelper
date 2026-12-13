@@ -329,13 +329,16 @@ Decision D7 stands: push + email in v1; `notify/whatsapp.py` exists as an interf
 | Route | Auth | Purpose |
 |---|---|---|
 | `GET /login` | – | The design doc's login screen, exact copy (§7.2) |
-| `GET /` | user | Redirect to `/app` (or `/login`) |
+| `POST /login` | – | Authenticate; sets the session cookie, 429 while locked out |
+| `POST /logga-ut` | user | Revoke this session and return to `/login` |
+| `GET /` | – | Redirect to `/app` (or `/login`) |
 | `GET /app` | member | Map + selected car's state + deadline card + "Parkera här" + move/end actions |
 | `GET /bilar` | user | The cars you belong to: name, plate, role, open parking; create a car; leave a car |
 | `GET /bilar/<id>` | member | Car settings (owner/admin: name, plate, permit area, members, invite link) |
 | `GET /inbjudan/<token>` | user | Accept an invite: shows the car + inviter, one button |
 | – (sheet inside `/app`) | member | Logging flow: GPS or pin+time → confirm kerb → save; a full-screen sheet, not a route |
 | `GET /historik` | member | Parking history for the selected car: who, when, where, how long, deadline, ended how |
+| `GET /byt-losenord` | user | Change your own password (forced on first login) |
 | `GET /installningar` | user | Notification channels, push enable/test, password change |
 | `GET /feedback` | user | Free-text feedback to the developer |
 | `GET /admin` | admin | Dashboard: dataset age/counts, DB size, uptime, cars, recent events |
@@ -651,6 +654,10 @@ Tunables (env, with these defaults): `PERMIT_MAX_DAYS=7`, `WARN_CHILL_LOCAL_TIME
 `GEO_CONSERVATIVE_RADIUS_M=12`, `GPS_SAMPLE_SECONDS=8`, `GPS_MIN_SAMPLES=3`, `GPS_MAX_ACCURACY_M=40`,
 `INGEST_REFRESH_HOURS=24`, `TZ=Europe/Stockholm`.
 
+Auth and session tunables (§10's lockout, D9's sessions): `SESSION_TTL_DAYS=14`,
+`LOGIN_MAX_ATTEMPTS=5`, `LOGIN_LOCKOUT_MINUTES=15`, `COOKIE_SECURE=true` (false only for plain-http
+testing; production is HTTPS, so a false value would be a downgrade).
+
 ### 9.2 Verified example table
 
 Produced by the reference implementation (mirror it as `tests/test_deadlines.py`; the plan's numbers are the
@@ -766,6 +773,7 @@ closed **at the new `parked_at`** with `ended_reason='superseded'`, in the same 
 | POST | `/api/admin/users` | admin | `{username, display_name, is_admin, email?}` | 201 + one-time password (shown once) |
 | POST | `/api/admin/users/{id}/reset` | admin | – | 200 + one-time password |
 | POST | `/api/admin/users/{id}/disable` | admin | `{disabled}` | 200 |
+| POST | `/api/admin/users/{id}/admin` | admin | `{is_admin}` | 200 (409 for your own role, 409 for the last admin) |
 | POST | `/api/admin/ingest` | admin | – | 202 + ingest summary |
 | POST | `/api/admin/feedback/{id}/resolve` | admin | – | 200 |
 
@@ -807,12 +815,15 @@ carhelper/
 ├── docker-compose.fragment.yaml
 ├── src/carhelper/
 │   ├── __main__.py            # uvicorn entry point
-│   ├── app.py                 # FastAPI factory, routes, middleware
+│   ├── app.py                 # FastAPI factory, middleware, guard, error rendering
 │   ├── config.py              # env parsing, tunables (§9.1)
-│   ├── db.py                  # connection helpers, migrations, schema.sql
+│   ├── db.py                  # connection helpers, utc_iso/parse_iso, schema.sql
 │   ├── schema.sql             # DDL from §8
-│   ├── security.py            # scrypt, sessions, CSRF, rate limit
-│   ├── users.py  parkings.py  feedback.py
+│   ├── security.py            # scrypt, sessions, CSRF tokens, one-time passwords
+│   ├── users.py               # user rows, authentication, login-attempt ledger
+│   ├── auth.py                # login/logout/password pages + admin API (router)
+│   ├── web.py                 # route classification, render(), api_error()
+│   ├── parkings.py  feedback.py
 │   ├── cars.py  members.py  invites.py      # multi-car + membership (D18)
 │   ├── geo.py                 # projection, point-segment, candidate queries
 │   ├── rules.py               # area-code normaliser, rule matching, next-ban
@@ -846,7 +857,7 @@ Status table (update on every commit that completes a phase):
 | 0 | Skeleton, tooling, dev loop | **done** |
 | 1 | Geodata pipeline + spatial query | **done** |
 | 2 | Deadline engine | **done** |
-| 3 | Auth, users, admin bootstrap | todo |
+| 3 | Auth, users, admin bootstrap | **done** |
 | 4 | Cars, membership, invitations | todo |
 | 5 | Parking log flow + map UI | todo |
 | 6 | Notifications + worker | todo |
@@ -938,17 +949,23 @@ parses the plan's markdown and diffs it against the engine, so the two cannot dr
 
 **Goal:** only invited people can see the car; the admin can create and reset accounts.
 
-- [ ] `security.py`: `hash_password`/`verify_password` (scrypt n=2¹⁵, r=8, p=1, 16-byte salt),
+**Status: done (2026-12-13).** Verified by running it: `create-admin` on an empty data directory, then
+`curl` through the real form — `/app` without a cookie is `303 → /login?next=/app`, the login answers `303 → /app`
+and sets `ch_session=…; HttpOnly; Max-Age=1209600; Path=/; SameSite=lax; Secure`, `/app` with that cookie is
+`200`, the admin page lists the account, and the sixth bad login is `429`. 233 tests, `security.py` 98 % /
+`users.py` 94 % / `auth.py` 92 % line coverage.
+
+- [x] `security.py`: `hash_password`/`verify_password` (scrypt n=2¹⁵, r=8, p=1, 16-byte salt),
       `new_session`/`load_session`/`revoke`, CSRF token per session, login attempt counter with lockout.
-- [ ] `users.py` + admin routes: create user (return one-time password once), reset, disable, toggle admin;
+- [x] `users.py` + admin routes: create user (return one-time password once), reset, disable, toggle admin;
       first login forces `/byt-losenord`.
-- [ ] `cli.py create-admin` (idempotent; refuses to run if an admin exists unless `--force`), reads password
+- [x] `cli.py create-admin` (idempotent; refuses to run if an admin exists unless `--force`), reads password
       from env or stdin — never from argv.
-- [ ] Templates: `login.html` with the exact design-doc copy (§7.2), `base.html` (no external assets), minimal
+- [x] Templates: `login.html` with the exact design-doc copy (§7.2), `base.html` (no external assets), minimal
       CSS with the app's visual identity (see §7.2 strings; dark-friendly, 360 px safe).
-- [ ] Middleware: session → `request.state.user`; `/admin*` guard; 302 for HTML, 401/403 for JSON; CSRF check
+- [x] Middleware: session → `request.state.user`; `/admin*` guard; 302 for HTML, 401/403 for JSON; CSRF check
       on all non-GET.
-- [ ] Tests: hash round-trip, wrong password, disabled user, session expiry, CSRF rejection, lockout after 5
+- [x] Tests: hash round-trip, wrong password, disabled user, session expiry, CSRF rejection, lockout after 5
       failures, `/signup` 404, member gets 403 on `/admin`.
 
 **Acceptance:** `uv run python -m carhelper.cli create-admin --username oskar` then login via curl sets a
@@ -1156,6 +1173,14 @@ still fire exactly once; `dataset_meta.fetched_at` advances within 24 h without 
 | 2026-12-13 | 2 | `cli.main()` loads `Settings` only for subcommands that need it; `deadline-table` reads no environment | The table is a pure function of `deadlines.py`; requiring `SECRET_KEY` to print it would make the plan-vs-code diff depend on a secret | `needs_settings` default on each parser |
 | 2026-12-13 | 2 | Deadline reasons use `rules.ordinal_sv` (`1:a`, `22:a`, `13:e`) | §9.1's formula writes `{day}:e`, which would print "22:e" — wrong Swedish for 1, 2, 21 and 22 | Reason strings pinned in `test_reason_strings_are_stable_for_the_database` |
 | 2026-12-13 | 2 | Added `pytest-cov` (dev) and `make cov` | The phase's acceptance is a coverage number, so the gate needs a way to produce it | §16 |
+| 2026-12-13 | 3 | CSRF is a **cookie-based** double submit (`ch_csrf`, HttpOnly), not a value stored on the session row | The login form must be CSRF-checked *before* a session exists; deriving the token from the session would leave the one endpoint that mints sessions unprotected. Forms echo it in a hidden field, the admin page's JS in `X-CSRF-Token` | D9's "per session" now means "per browser session"; `security.py` owns both halves |
+| 2026-12-13 | 3 | Added `python-multipart` as a runtime dependency | Starlette's `request.form()` asserts it is installed even for `application/x-www-form-urlencoded`; hand-parsing bodies to dodge a 20 kB pure-Python wheel would be the bigger risk | `pyproject.toml`; image still builds from `uv.lock` |
+| 2026-12-13 | 3 | New setting `COOKIE_SECURE` (default true) beside the three auth tunables | Browsers and httpx refuse to send a Secure cookie over plain http, so tests and a LAN smoke run need a documented escape hatch. Production stays on (NPM terminates HTTPS) | §9.1, `.env.example`, `tests/test_config.py` |
+| 2026-12-13 | 3 | `/admin` and `/admin/anvandare` shipped **in this phase** (owner: phase 7) | The phase's goal is "the admin can create and reset accounts"; a JSON API with no screen does not satisfy it, and the guard needs something to guard. Phase 7 still owns the data-health dashboard, the ingest button and the feedback inbox | `admin_users.html` + a small inline script; §7.1 updated |
+| 2026-12-13 | 3 | `POST /api/admin/users/{id}/admin` added | §12 asks for "toggle admin" but §10 had no route for it; creating a user with `is_admin` and then having no way to change it would be a hole. It refuses to demote yourself or the last admin (409) | §10 row added |
+| 2026-12-13 | 3 | `index.html` deleted; `/` redirects per §7.1 and the design copy lives on `/login` | The phase-0 placeholder was the last thing rendering at `/`; keeping it would leave two "home pages" | `tests/test_health.py` updated |
+| 2026-12-13 | 3 | `create-admin` applies the schema first | On a fresh install the database file does not exist yet, and the acceptance is "run `create-admin`, then log in" before the app has ever booted | Idempotent `init_db()`; covered by the CLI test on an empty data dir |
+| 2026-12-13 | 3 | Usernames are normalised to lower case and limited to `[a-z0-9._-]{2,32}`; passwords to ≥ 10 characters, no leading/trailing space | The table is `COLLATE NOCASE`, so a stored "Oskar" and a typed "oskar" are the same account — normalising at the edge removes a class of confusion; the password floor is the only policy the app claims | `users.check_username` / `security.password_problem`, both tested |
 
 ---
 
@@ -1169,6 +1194,7 @@ still fire exactly once; `dataset_meta.fetched_at` advances within 24 h without 
 | 2026-12-12 | **Plan change (user request):** R16/D17 — log a forgotten parking by dropping a pin and setting the parked time. Added §2.1 requirement traceability, invariants 15–19, the two-path logging flow (§7.4), `position_source`/`time_source`/`logged_at` + `CHECK (parked_at <= logged_at)` in §8 and `schema.sql`, the passed-deadline card state (§9.4), warning suppression bound to `logged_at` (§9.6), the new API body/409 rule (§10), and phase 2/4/5/6 tasks + acceptance. `SCHEMA_VERSION` bumped to 2 (pre-release: the local DB is recreated). |
 | 2026-12-12 | **Plan change (user request):** R17/D18 — several cars with per-car membership and single-use invite links. New tables `car_members`/`car_invites` (+ `cars.created_by`, `cars.archived_at`), invariants 20–25, car-scoped API routes with a 404-to-non-member rule and an expanded authorisation matrix, `/bilar` and `/inbjudan/<token>` screens, a car switcher on `/app` (cookie re-validated server-side), notifications addressed to a parking's car members, a new **phase 4** (cars/membership/invitations) with phases 5–9 renumbered, and Q11 resolved ("no retro logging before the open parking, not even by an admin"). `SCHEMA_VERSION` bumped to 3. |
 | 2026-12-13 | Phase 2 done: `deadlines.py` (`compute` → `Deadline` with state/instant/reason/kind/trigger plus sorted candidates, `warn_times` with the 07:00 floor and drop-not-clamp suppression), the §9.2 table as `DEADLINE_CASES` in `cli.py` with a `deadline-table` subcommand that needs no secrets, `test_deadlines.py` (13 table rows, month-end, both DST directions, three backdating cases, 200-case property test, AST check that the module never reads a clock), a test that parses §9.2 out of this file and diffs it against the engine, `pytest-cov` + `make cov`; 162 tests, `deadlines.py` at 100 % coverage. §9.2's case L corrected (§15). |
+| 2026-12-13 | Phase 3 done: `security.py` (scrypt n=2¹⁵ with the `maxmem` the parameters need, `scrypt$n$r$p$salt$hash` storage, SHA-256 session tokens, CSRF double submit, one-time passwords, timing-equalised failed logins), `users.py` (create/disable/admin/reset with a last-admin guard, username and password rules, the `login_attempts` lockout), `auth.py` router (login, logout, `/byt-losenord`, forced change, `/app` shell, `/admin` + `/admin/anvandare`, the admin JSON API), `web.py` (route classification the tests police, `render()`, `api_error()`), the guard middleware (`request.state.user`, admin gate, 302/401/403, CSRF for `/api`, forced password change), `cli.py create-admin` (env/stdin, `--force`, creates the schema), `login.html`/`app.html`/`password.html`/`admin*.html` + form/table CSS, `index.html` removed; 233 tests, `security.py` 98 %. |
 
 ---
 

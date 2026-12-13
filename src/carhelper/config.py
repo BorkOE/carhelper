@@ -128,6 +128,13 @@ class Settings:
     worker_enabled: bool = True
     version: str = __version__
 
+    # Auth and sessions (§10: 5 failures per username/IP per 15 min; D9: server sessions)
+    session_ttl_days: int = 14
+    login_max_attempts: int = 5
+    login_lockout_minutes: int = 15
+    # Always true in production (HTTPS only); tests and plain-http LAN checks set it false.
+    cookie_secure: bool = True
+
     # PLAN.md §9.1 tunables
     permit_max_days: int = 7
     warn_chill_local_time: time = time(18, 0)
@@ -196,6 +203,10 @@ class Settings:
             port=_int(env, "PORT", 8000),
             log_level=(_text(env, "LOG_LEVEL", "INFO") or "INFO").upper(),
             worker_enabled=_bool(env, "WORKER_ENABLED", True),
+            session_ttl_days=_int(env, "SESSION_TTL_DAYS", 14),
+            login_max_attempts=_int(env, "LOGIN_MAX_ATTEMPTS", 5),
+            login_lockout_minutes=_int(env, "LOGIN_LOCKOUT_MINUTES", 15),
+            cookie_secure=_bool(env, "COOKIE_SECURE", True),
             permit_max_days=_int(env, "PERMIT_MAX_DAYS", 7),
             warn_chill_local_time=_clock(env, "WARN_CHILL_LOCAL_TIME", time(18, 0)),
             warn_chill_days_before=_int(env, "WARN_CHILL_DAYS_BEFORE", 1),
@@ -226,6 +237,12 @@ class Settings:
         """Cross-field checks that a single value cannot express."""
         if not (1 <= self.permit_max_days <= 30):
             raise ConfigError("PERMIT_MAX_DAYS must be between 1 and 30")
+        if not (1 <= self.session_ttl_days <= 365):
+            raise ConfigError("SESSION_TTL_DAYS must be between 1 and 365")
+        if not (1 <= self.login_max_attempts <= 100):
+            raise ConfigError("LOGIN_MAX_ATTEMPTS must be between 1 and 100")
+        if not (1 <= self.login_lockout_minutes <= 1440):
+            raise ConfigError("LOGIN_LOCKOUT_MINUTES must be between 1 and 1440")
         if not (0 <= self.warn_critical_hours_before <= 24):
             raise ConfigError("WARN_CRITICAL_HOURS_BEFORE must be between 0 and 24")
         if not (0 <= self.warn_chill_days_before <= 7):

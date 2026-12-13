@@ -4,8 +4,8 @@ En app för några bilar och människorna som delar dem: var står bilen, vem fl
 **när måste den flyttas** för att slippa bot? Man blir inbjuden till en bil och ser bara de bilar man
 tillhör.
 
-**Status: fas 2 klar** (geodata, databas, regelmotor, tester). Planen — beslut, research, faser — ligger i
-[`PLAN.md`](PLAN.md); den ursprungliga idén i [`design.md`](design.md); datakällor och egenheter i
+**Status: fas 3 klar** (geodata, databas, regelmotor, inloggning och konton). Planen — beslut, research, faser —
+ligger i [`PLAN.md`](PLAN.md); den ursprungliga idén i [`design.md`](design.md); datakällor och egenheter i
 [`docs/DATA.md`](docs/DATA.md).
 
 ## Kärnan
@@ -42,7 +42,13 @@ make ingest                  # ladda Malmös öppna geodata (kräver nät)
 make near                    # visa reglerna kring en testkoordinat i GK-Z
 make deadlines               # skriv ut PLAN.md §9.2-tabellen ur regelmotorn (ingen databas, inga hemligheter)
 make status                  # vad som är inläst och när
+
+# första kontot (det finns ingen registrering — invariant 10)
+CARHELPER_ADMIN_PASSWORD='…' uv run python -m carhelper.cli create-admin --username oskar
 ```
+
+Första inloggningen: admin skapar konton på `/admin/anvandare` och får ett engångslösenord som visas **en**
+gång; mottagaren tvingas byta det vid första inloggningen.
 
 Appen **vägrar starta** utan `SECRET_KEY` (≥ 32 tecken) och skriver en rad med kommandot som
 genererar en. Testerna bygger sin egen `Settings` och rör aldrig repots `.env`.
@@ -58,6 +64,12 @@ genererar en. Testerna bygger sin egen `Settings` och rör aldrig repots `.env`.
 - `deadlines.compute()` är ren: `(parked_at, regeluppsättning, permit_max_days)` in, ett `Deadline`
   ut, ingen klocka (ett test läser modulens AST för att bevisa det). Ett varsel vars tid redan passerat
   **hoppas över**, flyttas aldrig framåt (invariant 18); statuskortet visar ändå en passerad deadline.
+- Varje ny rutt måste klassas i `web.py` (`PROTECTED_PREFIXES`/`ADMIN_PREFIXES`), annars failar
+  `test_every_route_is_classified`. Skyddet sitter i middleware (`request.state.user`), inte i varje handler.
+- JSON-fel är alltid `{"error": {"code": …, "message": "<svensk text>"}}` via `web.api_error()`; sidor renderas
+  via `web.render()` så att användare, CSRF-token och version alltid finns i kontexten.
+- CSRF: formulär skickar `csrf_token` som dolt fält (handlern verifierar), `/api/*` skickar `X-CSRF-Token`.
+  Kakan `ch_csrf` är HttpOnly — sidan lägger token i `<meta name="csrf-token">` åt JS.
 - Användartexter är svenska. Kod, kommentarer, commits och dokumentation är engelska.
 - Schemat ligger i `src/carhelper/schema.sql` (fas 1) och appliceras vid start med
   `IF NOT EXISTS`. Redigera aldrig Pi:ns databas för hand annat än vid återställning.

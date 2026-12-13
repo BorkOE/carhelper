@@ -32,15 +32,31 @@ def test_healthz_reports_the_age_of_the_loaded_geodata(loaded: Settings) -> None
     assert 0 <= age < 1  # just loaded by the fixture
 
 
-def test_index_renders_the_design_doc_copy(client: TestClient) -> None:
-    response = client.get("/")
+def test_root_sends_an_anonymous_visitor_to_the_login_page(client: TestClient) -> None:
+    """§7.1: `/` only decides where to send you."""
+    response = client.get("/", follow_redirects=False)
+    assert response.status_code == 302
+    assert response.headers["location"] == "/login"
+
+
+def test_login_page_carries_the_design_doc_copy(client: TestClient) -> None:
+    response = client.get("/login")
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
     body = response.text
     assert "Vart fan" in body
     assert "parkeringsböter" in body
     assert DISCLAIMER in body
+    assert "Användarnamn" in body and "Lösenord" in body
     assert f">{__version__}<" in body
+
+
+def test_login_page_sets_the_csrf_cookie(client: TestClient) -> None:
+    response = client.get("/login")
+    header = response.headers["set-cookie"]
+    assert "ch_csrf=" in header
+    assert "HttpOnly" in header
+    assert "SameSite=lax" in header
 
 
 def test_static_css_is_served(client: TestClient) -> None:

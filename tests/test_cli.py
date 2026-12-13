@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import io
 import json
+import sys
+from datetime import UTC, datetime
 
 import pytest
 
-from carhelper import cli
+from carhelper import cli, users
 from carhelper.config import Settings
+from carhelper.db import connect
 
 TEST_SECRET_KEY = "test-secret-key-not-for-production-use-only-48ch"
 
@@ -64,3 +68,111 @@ def test_missing_secret_is_a_one_line_error(monkeypatch: pytest.MonkeyPatch, cap
     err = capsys.readouterr().err
     assert err.startswith("carhelper: SECRET_KEY is not set")
     assert err.count("\n") == 1
+
+
+# --- create-admin (phase 3) ---------------------------------------------------------
+
+
+def _created_user(settings: Settings, username: str = "oskar") -> users.User:
+    conn = connect(settings)
+    try:
+        user = users.get_by_username(conn, username)
+        assert user is not None
+        return user
+    finally:
+        conn.close()
+
+
+def test_create_admin_from_the_environment(
+    cli_env: Settings, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.setenv(cli.ADMIN_PASSWORD_ENV, "forsta-admin-losenord")
+    assert cli.main(["create-admin", "--username", "oskar", "--display-name", "Oskar Ek"]) == 0
+    out = capsys.readouterr().out
+    assert "ok: admin oskar skapad" in out
+    assert "forsta-admin-losenord" not in out  # never echoed
+
+    user = _created_user(cli_env)
+    assert user.is_admin is True
+    assert user.display_name == "Oskar Ek"
+    assert user.must_change_password is False  # the admin chose this password themselves
+
+    conn = connect(cli_env)
+    try:
+        result = users.authenticate(
+            conn, username="oskar", password="forsta-admin-losenord", now=datetime.now(UTC)
+        )
+    finally:
+        conn.close()
+    assert result.status is users.LoginStatus.OK
+
+
+def test_create_admin_reads_the_password_from_stdin(
+    cli_env: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(cli.ADMIN_PASSWORD_ENV, raising=False)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("losenord-fran-stdin\n"))
+    assert cli.main(["create-admin", "--username", "oskar"]) == 0
+
+    conn = connect(cli_env)
+    try:
+        result = users.authenticate(
+            conn, username="oskar", password="losenord-fran-stdin", now=datetime.now(UTC)
+        )
+    finally:
+        conn.close()
+    assert result.status is users.LoginStatus.OK
+
+
+def test_create_admin_without_a_password_is_a_usage_error(
+    cli_env: Settings, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.delenv(cli.ADMIN_PASSWORD_ENV, raising=False)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    assert cli.main(["create-admin", "--username", "oskar"]) == 2
+    assert cli.ADMIN_PASSWORD_ENV in capsys.readouterr().err
+
+
+def test_create_admin_refuses_a_second_admin_without_force(
+    cli_env: Settings, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.setenv(cli.ADMIN_PASSWORD_ENV, "forsta-admin-losenord")
+    assert cli.main(["create-admin", "--username", "oskar"]) == 0
+    capsys.readouterr()
+
+    assert cli.main(["create-admin", "--username", "annan"]) == 2
+    err = capsys.readouterr().err
+    assert "det finns redan 1 admin" in err
+    assert "--force" in err
+
+
+def test_create_admin_force_updates_an_existing_account(
+    cli_env: Settings, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.setenv(cli.ADMIN_PASSWORD_ENV, "forsta-admin-losenord")
+    assert cli.main(["create-admin", "--username", "oskar"]) == 0
+    capsys.readouterr()
+
+    monkeypatch.setenv(cli.ADMIN_PASSWORD_ENV, "andra-admin-losenordet")
+    assert cli.main(["create-admin", "--username", "oskar", "--force"]) == 0
+    out = capsys.readouterr().out
+    assert "lösenord uppdaterat" in out
+
+    conn = connect(cli_env)
+    try:
+        old = users.authenticate(
+            conn, username="oskar", password="forsta-admin-losenord", now=datetime.now(UTC)
+        )
+        new = users.authenticate(
+            conn, username="oskar", password="andra-admin-losenordet", now=datetime.now(UTC)
+        )
+    finally:
+        conn.close()
+    assert old.status is not users.LoginStatus.OK
+    assert new.status is users.LoginStatus.OK
+
+
+def test_create_admin_never_accepts_a_password_on_the_command_line(cli_env: Settings) -> None:
+    """argv is world-readable via ps, so there is deliberately no --password flag."""
+    with pytest.raises(SystemExit):
+        cli.main(["create-admin", "--username", "oskar", "--password", "hemligt-losenord"])

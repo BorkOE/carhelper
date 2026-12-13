@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+
+{% block title %}Bilen · Vart fan är bilen?!{% endblock %}
+
+{% block masthead_tools %}
+<form method="post" action="/logga-ut" class="inline">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <button type="submit" class="quiet">Logga ut</button>
+</form>
+{% endblock %}
+
+{% block content %}
+<section class="stack">
+  <p class="eyebrow">
+    Inloggad som {{ user.display_name }}{% if user.is_admin %} · admin{% endif %}
+  </p>
+  <h1 class="display">Tjena {{ user.display_name.split(" ")[0] }}!</h1>
+
+  <div class="card">
+    <p class="badge">Fas 3 · inloggningen är klar</p>
+    <p>
+      Du är inloggad. Kartan, bilarna och parkeringsreglerna kommer i nästa steg — nu finns
+      konton, sessioner och admin på plats.
+    </p>
+    <ul class="checklist">
+      <li>Server-side-session i en <code>HttpOnly</code>, <code>Secure</code>-kaka</li>
+      <li>Fem misslyckade försök per användare eller IP låser i 15 minuter</li>
+      <li>Admin skapar konton och delar ut engångslösenord</li>
+    </ul>
+    <div class="row">
+      <a class="button button-secondary" href="/byt-losenord">Byt lösenord</a>
+      {% if user.is_admin %}<a class="button button-secondary" href="/admin">Admin</a>{% endif %}
+    </div>
+  </div>
+</section>
+{% endblock %}
