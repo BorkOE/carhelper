@@ -23,7 +23,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import cars, geo, invites, members, notifications, parkings, sv
+from . import cars, geo, invites, members, notifications, parkings, shares, sv
 from .config import Settings
 from .db import connect, utc_iso
 from .users import User
@@ -102,6 +102,35 @@ def invite_url(request: Request, token: str) -> str:
     return f"{str(request.base_url).rstrip('/')}/inbjudan/{token}"
 
 
+def share_url(request: Request, token: str) -> str:
+    return f"{str(request.base_url).rstrip('/')}/share/{token}"
+
+
+def _share_rows(conn, car_id: int, settings: Settings, now: datetime) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for share in shares.list_for_car(conn, car_id):
+        if share.revoked_at is not None:
+            continue
+        expired = share.expires_at is not None and datetime.fromisoformat(share.expires_at) <= now
+        rows.append(
+            {
+                "id": share.id,
+                "created_label": sv.datetime_short(
+                    datetime.fromisoformat(share.created_at).astimezone(settings.tz)
+                ),
+                "expires_label": (
+                    "Tills vidare"
+                    if share.expires_at is None
+                    else sv.datetime_short(
+                        datetime.fromisoformat(share.expires_at).astimezone(settings.tz)
+                    )
+                ),
+                "active": not expired,
+            }
+        )
+    return rows
+
+
 def _car_page(
     request: Request,
     car: cars.Car,
@@ -111,10 +140,14 @@ def _car_page(
     error: str | None = None,
     notice: str | None = None,
     invite_link: str | None = None,
+    share_link: str | None = None,
 ) -> Any:
-    with closing(connect(_settings(request))) as conn:
+    settings = _settings(request)
+    now = _now()
+    with closing(connect(settings)) as conn:
         everyone = cars.members(conn, car.id)
         role = cars.role_of(conn, car.id, user.id)
+        share_rows = _share_rows(conn, car.id, settings, now)
     can_manage = role == cars.ROLE_OWNER or user.is_admin
     response = render(
         request,
@@ -123,9 +156,11 @@ def _car_page(
         role=role or cars.ROLE_MEMBER,
         can_manage=can_manage,
         members=everyone,
+        shares=share_rows,
         error=error,
         notice=notice,
         invite_link=invite_link,
+        share_link=share_link,
         status_code=status_code,
     )
     if status_code == 200:
@@ -228,6 +263,50 @@ async def create_invite_page(request: Request, car_id: int) -> Any:
         notice="Länken visas bara nu — kopiera den och skicka den till personen.",
         invite_link=invite_url(request, token),
     )
+
+
+@router.post("/bilar/{car_id}/dela")
+async def create_share_page(request: Request, car_id: int) -> Any:
+    user = current_user(request)
+    form = await request.form()
+    require_form_csrf(request, form.get("csrf_token"))
+    raw_days = str(form.get("days") or "").strip()
+    if raw_days == "":
+        days: int | None = None
+    else:
+        try:
+            days = int(raw_days)
+        except ValueError:
+            days = -1
+
+    settings = _settings(request)
+    with closing(connect(settings)) as conn:
+        car = car_for_member(conn, car_id, user)
+        try:
+            token, _share = shares.create_days(
+                conn, car.id, created_by=user.id, now=_now(), days=days
+            )
+        except ValueError as exc:
+            return _car_page(request, car, user, status_code=400, error=str(exc))
+    return _car_page(
+        request,
+        car,
+        user,
+        notice="Länken visas bara nu — kopiera den och skicka den.",
+        share_link=share_url(request, token),
+    )
+
+
+@router.post("/bilar/{car_id}/dela/{share_id}/ta-bort")
+async def revoke_share_page(request: Request, car_id: int, share_id: int) -> Any:
+    user = current_user(request)
+    form = await request.form()
+    require_form_csrf(request, form.get("csrf_token"))
+    settings = _settings(request)
+    with closing(connect(settings)) as conn:
+        car = car_for_member(conn, car_id, user)
+        shares.revoke(conn, share_id, car_id=car.id, now=_now())
+    return _car_page(request, car, user, notice="Länken är borttagen.")
 
 
 @router.post("/bilar/{car_id}/medlemmar/{user_id}/ta-bort")
@@ -901,6 +980,80 @@ async def rules_nearby(request: Request, car_id: int, lat: float, lon: float) ->
     )
 
 
+def _parse_bbox(bbox: str) -> tuple[float, float, float, float] | None:
+    try:
+        min_lon, min_lat, max_lon, max_lat = (float(part) for part in bbox.split(","))
+    except ValueError:
+        return None
+    if not (-180 <= min_lon < max_lon <= 180 and -90 <= min_lat < max_lat <= 90):
+        return None
+    return min_lon, min_lat, max_lon, max_lat
+
+
+def _miljo_collection(conn, box: tuple[float, float, float, float]) -> dict[str, Any]:
+    min_lon, min_lat, max_lon, max_lat = box
+    rows = geo.miljo_in_bbox(
+        conn, min_lon=min_lon, min_lat=min_lat, max_lon=max_lon, max_lat=max_lat
+    )
+    return {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "geometry": {"type": "MultiLineString", "coordinates": json.loads(row["geom"])},
+                "properties": {
+                    "gid": row["gid"],
+                    "day": row["day"],
+                    "start": row["start_hour"],
+                    "end": row["end_hour"],
+                    "text": row["rule_text"],
+                    "kind": row["kind"],
+                    "colour": WINDOW_COLOURS.get((row["start_hour"], row["end_hour"]), "#62675c"),
+                },
+            }
+            for row in rows
+        ],
+    }
+
+
+def _permit_collection(
+    conn, car: cars.Car, box: tuple[float, float, float, float]
+) -> dict[str, Any]:
+    if not car.permit_area:
+        return {"type": "FeatureCollection", "features": []}
+    min_lon, min_lat, max_lon, max_lat = box
+    sections = geo.sections_in_bbox(
+        conn,
+        min_lon=min_lon,
+        min_lat=min_lat,
+        max_lon=max_lon,
+        max_lat=max_lat,
+        area_code=car.permit_area,
+    )
+    return {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "geometry": {
+                    "type": "MultiLineString",
+                    "coordinates": json.loads(row["geom"]),
+                },
+                "properties": {
+                    "gid": row["gid"],
+                    "taxa": row["taxa"],
+                    "areas": json.loads(row["area_codes"]),
+                    "colour": ZONE_COLOUR,
+                },
+            }
+            for row in sections
+        ],
+    }
+
+
+GEOJSON_HEADERS = {"Cache-Control": "private, max-age=60"}
+
+
 @router.get("/api/cars/{car_id}/rules/geojson")
 async def rules_geojson(request: Request, car_id: int, bbox: str, layer: str = "miljo") -> Any:
     """One vector layer inside a viewport, for the Leaflet map.
@@ -911,78 +1064,71 @@ async def rules_geojson(request: Request, car_id: int, bbox: str, layer: str = "
     """
     if layer not in {"miljo", "permit"}:
         return api_error("invalid_layer", "layer ska vara miljo eller permit.", 422)
+    box = _parse_bbox(bbox)
+    if box is None:
+        return api_error("invalid_bbox", "bbox ska vara minLon,minLat,maxLon,maxLat.", 422)
     user = current_user(request)
     settings = _settings(request)
-    try:
-        min_lon, min_lat, max_lon, max_lat = (float(part) for part in bbox.split(","))
-    except ValueError:
-        return api_error("invalid_bbox", "bbox ska vara minLon,minLat,maxLon,maxLat.", 422)
-    if not (-180 <= min_lon < max_lon <= 180 and -90 <= min_lat < max_lat <= 90):
-        return api_error("invalid_bbox", "bbox ligger utanför kartan.", 422)
-
-    if layer == "permit":
-        with closing(connect(settings)) as conn:
-            car = car_for_member(conn, car_id, user)
-            if not car.permit_area:
-                return JSONResponse(
-                    {"type": "FeatureCollection", "features": []},
-                    headers={"Cache-Control": "private, max-age=60"},
-                )
-            sections = geo.sections_in_bbox(
-                conn,
-                min_lon=min_lon,
-                min_lat=min_lat,
-                max_lon=max_lon,
-                max_lat=max_lat,
-                area_code=car.permit_area,
-            )
-        return JSONResponse(
-            {
-                "type": "FeatureCollection",
-                "features": [
-                    {
-                        "type": "Feature",
-                        "geometry": {
-                            "type": "MultiLineString",
-                            "coordinates": json.loads(row["geom"]),
-                        },
-                        "properties": {
-                            "gid": row["gid"],
-                            "taxa": row["taxa"],
-                            "areas": json.loads(row["area_codes"]),
-                            "colour": ZONE_COLOUR,
-                        },
-                    }
-                    for row in sections
-                ],
-            },
-            headers={"Cache-Control": "private, max-age=60"},
-        )
-
     with closing(connect(settings)) as conn:
-        car_for_member(conn, car_id, user)
-        rows = geo.miljo_in_bbox(
-            conn, min_lon=min_lon, min_lat=min_lat, max_lon=max_lon, max_lat=max_lat
+        car = car_for_member(conn, car_id, user)
+        payload = (
+            _permit_collection(conn, car, box)
+            if layer == "permit"
+            else _miljo_collection(conn, box)
         )
-    features = [
-        {
-            "type": "Feature",
-            "geometry": {"type": "MultiLineString", "coordinates": json.loads(row["geom"])},
-            "properties": {
-                "gid": row["gid"],
-                "day": row["day"],
-                "start": row["start_hour"],
-                "end": row["end_hour"],
-                "text": row["rule_text"],
-                "kind": row["kind"],
-                "colour": WINDOW_COLOURS.get((row["start_hour"], row["end_hour"]), "#62675c"),
-            },
-        }
-        for row in rows
-    ]
-    return JSONResponse(
-        {"type": "FeatureCollection", "features": features},
-        headers={"Cache-Control": "private, max-age=60"},
+    return JSONResponse(payload, headers=GEOJSON_HEADERS)
+
+
+@router.get("/api/share/{token}/rules/geojson")
+async def share_rules_geojson(request: Request, token: str, bbox: str, layer: str = "miljo") -> Any:
+    """The same two layers for a public share link: only the token's car and public data."""
+    if layer not in {"miljo", "permit"}:
+        return api_error("invalid_layer", "layer ska vara miljo eller permit.", 422)
+    box = _parse_bbox(bbox)
+    if box is None:
+        return api_error("invalid_bbox", "bbox ska vara minLon,minLat,maxLon,maxLat.", 422)
+    settings = _settings(request)
+    now = _now()
+    with closing(connect(settings)) as conn:
+        share = shares.find(conn, token)
+        car = cars.get(conn, share.car_id) if share else None
+        if share is None or car is None or not shares.is_usable(share, car=car, now=now):
+            return api_error("not_found", "Sidan finns inte.", 404)
+        payload = (
+            _permit_collection(conn, car, box)
+            if layer == "permit"
+            else _miljo_collection(conn, box)
+        )
+    return JSONResponse(payload, headers=GEOJSON_HEADERS)
+
+
+@router.get("/share/{token}", response_class=HTMLResponse)
+async def share_page(request: Request, token: str) -> Any:
+    """The public map: no session, no car name — only where the car is right now."""
+    settings = _settings(request)
+    now = _now()
+    with closing(connect(settings)) as conn:
+        share = shares.find(conn, token)
+        car = cars.get(conn, share.car_id) if share else None
+        if share is None or car is None or not shares.is_usable(share, car=car, now=now):
+            raise StarletteHTTPException(status_code=404, detail="Sidan finns inte.")
+        parking = parkings.open_parking(conn, car.id)
+
+    map_config = {
+        "carId": None,
+        "rulesBase": f"/api/share/{token}/rules/geojson",
+        "lat": parking.lat if parking else None,
+        "lon": parking.lon if parking else None,
+        "permitArea": car.permit_area,
+        "tileUrl": settings.map_tile_url,
+        "attribution": settings.map_attribution,
+    }
+    return render(
+        request,
+        "share.html",
+        parking=parking,
+        car_permit_area=car.permit_area,
+        map_config=map_config,
     )
 
 

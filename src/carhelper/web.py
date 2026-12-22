@@ -26,7 +26,14 @@ from .users import User
 # root (a service worker's scope and a manifest's scope are their directories) and neither
 # contains data — only the push plumbing and the app's name and icons.
 PUBLIC_PATHS = frozenset({"/", "/login", "/healthz", "/sw.js", "/manifest.webmanifest"})
-PUBLIC_PREFIXES = ("/static/",)
+PUBLIC_PREFIXES = (
+    "/static/",
+    # Public share links: the map page and the public parking layer under /api/share/.
+    # The guard checks is_public before is_protected, so these stay reachable without a
+    # session even though "/api/" is a protected prefix.
+    "/share/",
+    "/api/share/",
+)
 
 # Anything else that exists as a route must start with one of these. Adding a screen in a
 # later phase means adding its prefix here (and the classification test will say so).

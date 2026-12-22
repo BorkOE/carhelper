@@ -94,6 +94,19 @@ CREATE TABLE IF NOT EXISTS car_invites (
 );
 CREATE INDEX IF NOT EXISTS ix_car_invites_car ON car_invites(car_id);
 
+-- Public share links (capability URLs) for a car's position on the map. Token hash only;
+-- expires_at NULL means unlimited. An additive table, safe on an existing database.
+CREATE TABLE IF NOT EXISTS car_shares (
+  id          INTEGER PRIMARY KEY,
+  car_id      INTEGER NOT NULL REFERENCES cars(id) ON DELETE CASCADE,
+  token_hash  TEXT NOT NULL UNIQUE,
+  created_by  INTEGER REFERENCES users(id),
+  created_at  TEXT NOT NULL,
+  expires_at  TEXT,
+  revoked_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_car_shares_car ON car_shares(car_id);
+
 CREATE TABLE IF NOT EXISTS parkings (
   id                   INTEGER PRIMARY KEY,
   car_id               INTEGER NOT NULL REFERENCES cars(id),

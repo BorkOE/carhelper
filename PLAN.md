@@ -500,6 +500,19 @@ CREATE TABLE car_invites (
 );
 CREATE INDEX ix_car_invites_car ON car_invites(car_id);
 
+-- Public share links (2026-12-22): capability URLs for a car's position; hash only, opens
+-- unlimited times; expires_at NULL means unlimited, revoked_at kills it.
+CREATE TABLE car_shares (
+  id INTEGER PRIMARY KEY,
+  car_id INTEGER NOT NULL REFERENCES cars(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  expires_at TEXT,
+  revoked_at TEXT
+);
+CREATE INDEX ix_car_shares_car ON car_shares(car_id);
+
 CREATE TABLE parkings (
   id INTEGER PRIMARY KEY,
   car_id INTEGER NOT NULL REFERENCES cars(id),
@@ -765,6 +778,8 @@ closed **at the new `parked_at`** with `ended_reason='superseded'`, in the same 
 | POST | `/api/cars/{car_id}/owner` | owner/admin | `{user_id}` | 200; ownership moves in one transaction (409 for a non-member) |
 | DELETE | `/api/cars/{car_id}/members/{user_id}` | owner/admin (or yourself) | – | 204; 409 for the last owner (invariant 21) |
 | GET | `/api/cars/{car_id}/rules/geojson` | member | `bbox=minLon,minLat,maxLon,maxLat` | GeoJSON FeatureCollection (viewport only) |
+| GET | `/api/share/{token}/rules/geojson` | public share token | `bbox=minLon,minLat,maxLon,maxLat&layer=miljo\|permit` | same GeoJSON layers for the share's car; 404 for unknown/expired/revoked |
+| GET | `/share/{token}` | public share token | – | HTML map page for the car's open parking; 404 for unknown/expired/revoked |
 | GET | `/api/cars/{car_id}/rules/nearby` | member | `lat, lon` | `{miljo:[{gid,distance_m,day,tid,text,next_ban}], sections:[{gid,distance_m,areas,taxa}], in_permit_area}` |
 | POST | `/api/cars/{car_id}/parkings` | member | `{lat, lon, position_source: "gps"\|"pin", accuracy_m?, parked_at? (ISO-8601 local, default now), section_gid?, chosen_gids?[], note?}` | 201 parking (incl. `logged_at`, `time_source`, deadline); 409 when `parked_at` precedes the open parking's `parked_at` (body carries both) |
 | POST | `/api/parkings/{id}/end` | member of its car | `{reason: "moved"\|"wrong"}` | 200 + car state |
@@ -790,6 +805,7 @@ Authorization matrix (each cell is a test case in `tests/test_api.py`):
 | Route group | anonymous | member of that car | member of **another** car | owner | admin |
 |---|---|---|---|---|---|
 | `/healthz`, `/login` | 200 | 200 | 200 | 200 | 200 |
+| `/share/{token}`, `/api/share/{token}/*` | 200 with a valid token, 404 otherwise | same | same | same | same |
 | `/app`, `/bilar`, `/api/cars` | 302 → `/login` | 200 | 200 (lists only their cars) | 200 | 200 |
 | `/api/cars/{id}/state`, `/history`, `/rules/*` | 302/401 | 200 | **404** | 200 | 404 unless a member |
 | `POST /api/cars/{id}/parkings`, `/parkings/{id}/end` | 401 | 200 / 409 per contract | **404** | 200 | 404 unless a member |
@@ -1286,6 +1302,7 @@ intervention ✔ (the worker refreshes when the data is older than `INGEST_REFRE
 | 2026-12-13 | 8 | Deployed from a GitHub clone in `/home/my_apps/carhelper`, not rsync from the Mac | The repo is public now, the Pi pulls it, and "what runs" is a commit — reproducible and auditable | `docs/DEPLOY.md` |
 | 2026-12-22 | 8 | /app gains a third, red action button **"Bilen är inte parkerad här längre"** with a confirmation prompt | The user asked for an explicit way to say the car is no longer parked here; the end route and cancellation already existed | `app.html`, `style.css`, `test_parkings.py` |
 | 2026-12-22 | 8 | Map rule popups are a single map-level popup bound to no layer, plus an invisible 34 px hit line per feature | The visible 2–4 px lines were untappable with a thumb, and a layer-bound popup was destroyed by `loadRules()` clearing the layer on `moveend` (the "vanishes after a few seconds" report) | `map.js`, `app.js`, `style.css` |
+| 2026-12-22 | 8 | Public share links (`car_shares`, `/share/<token>`, `/api/share/<token>/rules/geojson`), token hash-only like invites, `expires_at NULL` = unlimited; `days` input on `/bilar/{id}`; revoke control; additive schema table with `SCHEMA_VERSION` 5 (no DB recreation needed — `IF NOT EXISTS` adds the table on the live DB); `map.js` takes `config.rulesBase`, API 5 | User wants a public map-only link with a chosen expiry; hash-only matches existing token discipline and the additive table keeps live parkings intact | `shares.py`, `schema.sql`, `garage.py`, `web.py`, `share.html`, `share.js`, `map.js`, `tests/test_shares.py` |
 | 2026-12-13 | 8 | The map has **two buttons** instead of a two-step sheet: "Parkera här och nu (GPS)" and "Placera pin (manuell loggning)" | The user's report was that reaching the pin was awkward — it hid behind a first sheet step. The pin path now begins on the map (scroll, arm, tap), and the sheet shows only the kerb question | `app.html`, `app.js` |
 | 2026-12-13 | 8 | In pin mode the sheet loses its backdrop and caps at 62 dvh, and the map is scrolled to the top | The pin is the evidence being confirmed; a modal that covers it defeats the purpose. The fallback from a failed GPS fix takes the same shape | `.sheet-pin`, `startPin` |
 | 2026-12-13 | 8 | Fullscreen is a CSS class + `position` set inline, not the Fullscreen API | iOS refuses `requestFullscreen` for anything but video, and Leaflet writes `position: relative` inline on the container — a stylesheet rule alone lost to it | `map.js` `setFullscreen` |
@@ -1319,6 +1336,7 @@ intervention ✔ (the worker refreshes when the data is older than `INGEST_REFRE
 | 2026-12-13 | The "Bilen har flyttats" button is gone from `/app` at the user's request; `POST /app/avsluta` stays as the server-side action (tests still cover it). Logging a new parking closes the previous one, so the card stays coherent without it. |
 | 2026-12-22 | `/app` has a red end button, **"Bilen är inte parkerad här längre"**, under the two logging buttons, shown while a parking is open. It posts to the existing `POST /app/avsluta`: the open parking ends (`reason=moved`), unsent reminders are cancelled, the status card falls back to "Ingen parkering loggad", and the next logged parking resumes normally. Removed from the "two buttons" rule (§15) and the action bar's reserved height grew to 224 px. |
 | 2026-12-22 | Map rule lines got a 34 px invisible hit layer (`hitLayer` + `.rule-hit`) so a thumb can tap a 2–4 px line, and the rule popup moved from `bindPopup` (died whenever `moveend` reloaded the layer) to one map-level popup that stays open across pans, zooms and data reloads until its 40 px close button or another rule is pressed. `closePopupOnClick: false`, `autoPan` keeps clear of the sticky action bar, `map.js` publishes `API: 4`; pin mode disables rule clicks so the tap still places the pin. |
+| 2026-12-22 | Public sharing: `/share/<token>` renders a map-only public page ("Här är bilen!", logo, Malmö rules + permit zone, "Öppna i kartapp"), backed by `/api/share/<token>/rules/geojson`. Members create links from `/bilar/{id}` with a number of days or unlimited; links are stored hashed, listable and revocable. Schema 5 adds `car_shares` additively. `map.js` gains `config.rulesBase` (API 5). |
 
 ---
 

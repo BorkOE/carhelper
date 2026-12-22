@@ -486,6 +486,15 @@ input:focus-visible {
   font-size: clamp(28px, 9vw, 40px);
 }
 
+/* The public share page has no sticky action bar, so it needs none of that reserved space. */
+.share-screen {
+  padding-bottom: 0;
+}
+
+.share-screen .display {
+  font-size: clamp(30px, 10vw, 44px);
+}
+
 .car-switcher {
   display: flex;
   gap: 6px;

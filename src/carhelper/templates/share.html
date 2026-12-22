@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+
+{% block title %}Här är bilen! · Vart fan är bilen?!{% endblock %}
+
+{% block head %}
+<meta name="robots" content="noindex, nofollow">
+<link rel="stylesheet" href="/static/leaflet/leaflet.css?v={{ asset_version }}">
+{% endblock %}
+
+{% block content %}
+<section class="stack share-screen">
+  <h1 class="display">Här är bilen!</h1>
+
+  {% if not parking %}
+    <p class="notice notice-warn">Bilen är inte parkerad just nu.</p>
+  {% endif %}
+
+  <div class="map-wrap">
+    <div
+      id="map"
+      class="map"
+      data-config='{{ map_config|tojson }}'
+      aria-label="Karta över bilens position"
+    ></div>
+  </div>
+
+  <p class="map-foot">
+    <span class="legend">
+      <i class="dot dot-08"></i>08–12
+      <i class="dot dot-12"></i>12–16
+      <i class="dot dot-18"></i>18–22
+      {% if car_permit_area %}<i class="zone"></i>{{ car_permit_area }}{% endif %}
+    </span>
+    {% if parking %}
+      <a id="open-in-maps" href="#" target="_blank" rel="noreferrer">Öppna i kartapp</a>
+    {% endif %}
+  </p>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/leaflet/leaflet.js?v={{ asset_version }}"></script>
+<script src="/static/map.js?v={{ asset_version }}"></script>
+<script src="/static/share.js?v={{ asset_version }}"></script>
+{% endblock %}

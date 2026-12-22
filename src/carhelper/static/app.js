@@ -31,7 +31,7 @@
     fatal("Kartan kunde inte laddas. Ladda om sidan.");
     return;
   }
-  if (!window.CarhelperMap || window.CarhelperMap.API !== 4) {
+  if (!window.CarhelperMap || window.CarhelperMap.API !== 5) {
     fatal(
       "Sidan blandar en gammal och en ny version av appen. Ladda om sidan (dra nedåt i webbläsaren)."
     );

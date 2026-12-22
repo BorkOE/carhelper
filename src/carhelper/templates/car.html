@@ -27,6 +27,17 @@
     </div>
   {% endif %}
 
+  {% if share_link %}
+    <div class="card">
+      <p class="badge">Delningslänk</p>
+      <p class="one-time" style="font-size: 15px">{{ share_link }}</p>
+      <p class="muted">
+        Vem som helst med länken kan se bilens position på en karta. Länken visas bara nu —
+        kopiera den.
+      </p>
+    </div>
+  {% endif %}
+
   <div class="card">
     <p class="badge">{{ "Ägare" if can_manage else "Medlem" }}</p>
     <p>
@@ -118,6 +129,47 @@
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <button type="submit">Bjud in någon</button>
       </form>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <p class="badge">Dela position</p>
+    <p class="muted">
+      En länk som visar var bilen står på en karta, för vem som helst som har länken.
+    </p>
+    <form method="post" action="/bilar/{{ car.id }}/dela">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label class="field">
+        <span>Giltig i antal dagar</span>
+        <input name="days" type="number" min="1" max="3650" inputmode="numeric"
+               placeholder="Lämna tom för tills vidare">
+      </label>
+      <button type="submit">Skapa delningslänk</button>
+    </form>
+    {% if shares %}
+      <table class="table">
+        <thead>
+          <tr><th>Skapad</th><th>Giltig till</th><th>Status</th><th></th></tr>
+        </thead>
+        <tbody>
+          {% for share in shares %}
+            <tr>
+              <td>{{ share.created_label }}</td>
+              <td>{{ share.expires_label }}</td>
+              <td>{{ "Aktiv" if share.active else "Utgången" }}</td>
+              <td class="actions">
+                {% if share.active %}
+                  <form method="post" action="/bilar/{{ car.id }}/dela/{{ share.id }}/ta-bort" class="inline">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <button type="submit" class="quiet"
+                      onclick="return confirm('Ta bort delningslänken?')">Ta bort</button>
+                  </form>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
     {% endif %}
   </div>
 

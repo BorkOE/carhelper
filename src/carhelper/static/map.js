@@ -24,6 +24,10 @@
   }
 
   function create(el, config) {
+    // The authenticated app endpoints and the public share endpoints have different bases;
+    // the config names the base (share links) or leaves it to the car id (the app).
+    const rulesBase =
+      config.rulesBase || (config.carId ? "/api/cars/" + config.carId + "/rules/geojson" : null);
     const map = L.map(el, {
       zoomControl: true,
       attributionControl: true,
@@ -208,10 +212,10 @@
     }
 
     async function loadLayer(layer, target, bbox) {
+      if (!rulesBase) return;
       const response = await fetch(
-        "/api/cars/" +
-          config.carId +
-          "/rules/geojson?bbox=" +
+        rulesBase +
+          "?bbox=" +
           encodeURIComponent(bbox) +
           "&layer=" +
           layer,
@@ -223,10 +227,10 @@
     }
 
     async function loadMiljo(bbox) {
+      if (!rulesBase) return;
       const response = await fetch(
-        "/api/cars/" +
-          config.carId +
-          "/rules/geojson?bbox=" +
+        rulesBase +
+          "?bbox=" +
           encodeURIComponent(bbox) +
           "&layer=miljo",
         { headers: { Accept: "application/json" }, credentials: "same-origin" }
@@ -240,7 +244,7 @@
     }
 
     async function loadRules() {
-      if (!config.carId) return;
+      if (!rulesBase) return;
       const bbox = bboxString();
       if (bbox === lastBbox) return;
       lastBbox = bbox;
@@ -344,5 +348,5 @@
   // The number app.js checks. Bump it whenever the object `create` returns changes shape:
   // a phone that cached an older map.js next to a newer app.js then gets a clear message
   // instead of buttons that silently do nothing.
-  window.CarhelperMap = { create: create, API: 4 };
+  window.CarhelperMap = { create: create, API: 5 };
 })();
