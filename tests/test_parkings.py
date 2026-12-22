@@ -786,9 +786,12 @@ def test_app_page_renders_the_card_and_the_map(
     body = page.text
     assert "Flytta senast" in body
     assert 'id="map"' in body
-    # no "Bilen har flyttats" control: removed at the user's request (todo.md); logging a new
-    # parking closes the previous one, and the route itself still exists for the API path
+    # the old "Bilen har flyttats" label is gone; the end control is now the red
+    # "Bilen är inte parkerad här längre" button, shown only while a parking is open
     assert "Bilen har flyttats" not in body
+    assert "Bilen är inte parkerad här längre" in body
+    assert 'id="not-parked"' in body
+    assert "/app/avsluta" in body
     assert "leaflet.js" in body
     assert "Historik" in body
 
@@ -855,6 +858,18 @@ def test_end_button_on_the_page(
     assert response.status_code == 303
     assert parkings.open_parking(db, car_with_permit.id) is None
     assert parkings.get(db, parking["id"]).ended_reason == "moved"
+    # no position left, so no warning may survive to be sent later
+    pending = db.execute(
+        "SELECT COUNT(*) FROM notifications"
+        " WHERE parking_id = ? AND sent_at IS NULL AND cancelled_at IS NULL"
+        " AND expired_at IS NULL",
+        (parking["id"],),
+    ).fetchone()[0]
+    assert pending == 0
+    # the page falls back to the empty card and drops the button
+    after = geo_admin.get("/app").text
+    assert "Ingen parkering loggad" in after
+    assert "Bilen är inte parkerad här längre" not in after
 
 
 def test_parking_needs_the_csrf_header(geo_admin: TestClient, car_with_permit: cars.Car) -> None:

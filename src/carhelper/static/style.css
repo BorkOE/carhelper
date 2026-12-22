@@ -11,6 +11,7 @@
   --accent: #ffd166;
   --accent-ink: #1c1b12;
   --danger: #b3261e;
+  --danger-solid: #b3261e;
   --ok: #1f6f43;
 
   --radius: 16px;
@@ -33,6 +34,7 @@
     --accent: #ffd166;
     --accent-ink: #1c1b12;
     --danger: #ff6b5e;
+    --danger-solid: #c93c30;
     --ok: #58c08a;
   }
 }
@@ -455,6 +457,14 @@ input:focus-visible {
   color: var(--text);
 }
 
+/* The destructive action ("Bilen är inte parkerad här längre") fills the button in red, so it
+   reads as a different kind of choice than the two logging buttons above it. */
+.button.button-danger {
+  border-color: transparent;
+  background: var(--danger-solid);
+  color: #ffffff;
+}
+
 /* --- /app: status card, map, sheet (PLAN.md §7.3–§7.4) ---------------------------- */
 
 .app-screen {
@@ -462,8 +472,8 @@ input:focus-visible {
   flex-direction: column;
   gap: 12px;
   /* Reserve the height of the sticky action bar, or the last of the card/map sits under it:
-     the bar is 3 rows tall (links + two buttons) on a phone. */
-  padding-bottom: 168px;
+     the bar is 4 rows tall (links + two logging buttons + the red end button) on a phone. */
+  padding-bottom: 224px;
 }
 
 .screen-head {
@@ -636,6 +646,9 @@ input:focus-visible {
 /* A little bigger than it was: the map is the instrument for both paths now, and 40vh
    left the rule lines unreadable on a phone. */
 .map {
+  /* Its own stacking context: Leaflet's controls go up to z-index 1000 and would otherwise
+     paint over the sticky action bar (the attribution showed through the buttons). */
+  z-index: 0;
   height: max(320px, 50vh);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -761,6 +774,9 @@ body.map-fullscreen-open {
 .screen-actions {
   position: sticky;
   bottom: 0;
+  /* Leaflet's panes carry z-index 200–400, and without a stacking context here they paint
+     over the sticky bar (the map covered the buttons on tall viewports). */
+  z-index: 800;
   display: flex;
   flex-direction: column;
   gap: 8px;

@@ -119,6 +119,17 @@
     <button type="button" class="button button-secondary" id="place-pin" aria-pressed="false">
       Placera pin (manuell loggning)
     </button>
+    {% if parking %}
+      {# Ends the parking without logging a new position: the car is no longer here, and the
+         app stops predicting a deadline until the next parking is logged. #}
+      <form method="post" action="/app/avsluta" class="inline"
+            onsubmit="return confirm('Bilen är inte parkerad här längre? Positionen nollställs och inga påminnelser skickas.')">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="button button-danger" id="not-parked">
+          Bilen är inte parkerad här längre
+        </button>
+      </form>
+    {% endif %}
   </div>
 
   <div class="sheet" id="sheet" hidden>
