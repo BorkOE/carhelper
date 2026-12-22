@@ -11,7 +11,8 @@ till senast lagliga tid, historik, de två påminnelserna (push + e-post, en gå
 med datans hälsa, feedback och rättelse av felaktiga parkeringar. Den går att installera på hemskärmen och
 kör skarpt på Pi:n sedan 13 december 2026 (notiser aktiveras senare). På `/app` finns sedan
 22 december en röd knapp, **"Bilen är inte parkerad här längre"**, som avslutar parkeringen och
-nollställer positionen utan att skicka några påminnelser.
+nollställer positionen utan att skicka några påminnelser. Kartans regelrader har en större
+träffyta, och regelns popup ligger kvar tills man stänger den.
 Planen — beslut, research, faser — ligger i [`PLAN.md`](PLAN.md); den ursprungliga idén i [`design.md`](design.md);
 datakällor och egenheter i [`docs/DATA.md`](docs/DATA.md).
 

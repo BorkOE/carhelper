@@ -31,7 +31,7 @@
     fatal("Kartan kunde inte laddas. Ladda om sidan.");
     return;
   }
-  if (!window.CarhelperMap || window.CarhelperMap.API !== 3) {
+  if (!window.CarhelperMap || window.CarhelperMap.API !== 4) {
     fatal(
       "Sidan blandar en gammal och en ny version av appen. Ladda om sidan (dra nedåt i webbläsaren)."
     );
@@ -118,6 +118,7 @@
     mapApi.hidePick();
     pickedByHand = false;
     disarmPin();
+    mapApi.setRulesClickable(true);
   }
 
   async function loadNearby() {
@@ -251,6 +252,7 @@
       return;
     }
     placing = true;
+    mapApi.setRulesClickable(false);
     mapApi.hidePick();
     pinModeHint.hidden = false;
     placePinButton.setAttribute("aria-pressed", "true");
@@ -277,6 +279,7 @@
   function disarmPin() {
     if (!placing) return;
     placing = false;
+    mapApi.setRulesClickable(true);
     mapApi.offMapClick();
     pinModeHint.hidden = true;
     placePinButton.setAttribute("aria-pressed", "false");
@@ -286,6 +289,7 @@
   async function startPin(keepMessage, point) {
     mode = "pin";
     pickedByHand = true;
+    mapApi.setRulesClickable(false);
     // In pin mode the map is the evidence: no dimming and a shorter panel, so the pin stays
     // visible above it while the user answers the kerb question. This also covers the GPS
     // that failed to get a usable fix.

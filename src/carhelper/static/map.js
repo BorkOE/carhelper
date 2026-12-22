@@ -27,6 +27,9 @@
     const map = L.map(el, {
       zoomControl: true,
       attributionControl: true,
+      // A popup opened from a rule line must stay until the user closes it (or taps
+      // another rule): a stray tap or a pan is not a reason to lose the text.
+      closePopupOnClick: false,
       center: config.lat != null ? [config.lat, config.lon] : MALMO,
       zoom: config.lat != null ? 17 : 13,
     });
@@ -53,7 +56,12 @@
       },
     }).addTo(map);
 
+    // The visible lines are 2–4 px wide — too thin to hit with a thumb. A second,
+    // invisible copy of the same geometry with a fat stroke is the click target: it
+    // receives the taps while the drawn line above stays crisp.
+    const HIT_WEIGHT = 34;
     const rulesLayer = L.geoJSON(null, {
+      interactive: false,
       style: function (feature) {
         return {
           color: (feature.properties && feature.properties.colour) || "#62675c",
@@ -62,10 +70,59 @@
           dashArray: feature.properties && feature.properties.kind === "other" ? "4 4" : null,
         };
       },
+    }).addTo(map);
+
+    const hitLayer = L.geoJSON(null, {
+      style: function () {
+        return {
+          className: "rule-hit",
+          color: "#000000",
+          opacity: 0,
+          weight: HIT_WEIGHT,
+          fill: false,
+          interactive: true,
+        };
+      },
       onEachFeature: function (feature, layer) {
-        layer.bindPopup(popupHtml(feature.properties || {}));
+        layer.on("click", function (event) {
+          if (!rulesClickable) {
+            // Pin placement owns the next tap: hand the click to the map handler.
+            map.fire("click", { latlng: event.latlng, originalEvent: event.originalEvent });
+            return;
+          }
+          L.DomEvent.stop(event);
+          openRulePopup(event.latlng, feature.properties || {});
+        });
       },
     }).addTo(map);
+
+    // One map-level popup, not a popup bound to the line: reloading the rules on moveend
+    // clears the layer, and a bound popup died with it (the "vanishes after a few seconds"
+    // report). This one survives pans and data refreshes until closed.
+    const rulePopup = L.popup({
+      autoClose: false,
+      closeButton: true,
+      closeOnClick: false,
+      maxWidth: 300,
+      minWidth: 180,
+      className: "rule-popup",
+      autoPan: true,
+    });
+
+    let rulesClickable = true;
+
+    function openRulePopup(latlng, props) {
+      // The sticky action bar covers the bottom of the map on a phone; keep the popup
+      // above it so its text and close button are actually reachable.
+      const bar = document.querySelector(".screen-actions");
+      const barHeight =
+        bar && !fullscreen && bar.getBoundingClientRect().height
+          ? bar.getBoundingClientRect().height
+          : 0;
+      rulePopup.options.autoPanPaddingTopLeft = L.point(12, 12);
+      rulePopup.options.autoPanPaddingBottomRight = L.point(12, Math.round(barHeight) + 16);
+      rulePopup.setLatLng(latlng).setContent(popupHtml(props)).openOn(map);
+    }
 
     let carMarker = null;
     if (config.lat != null) {
@@ -165,12 +222,29 @@
       target.addData(await response.json());
     }
 
+    async function loadMiljo(bbox) {
+      const response = await fetch(
+        "/api/cars/" +
+          config.carId +
+          "/rules/geojson?bbox=" +
+          encodeURIComponent(bbox) +
+          "&layer=miljo",
+        { headers: { Accept: "application/json" }, credentials: "same-origin" }
+      );
+      if (!response.ok) return;
+      const data = await response.json();
+      rulesLayer.clearLayers();
+      hitLayer.clearLayers();
+      rulesLayer.addData(data);
+      hitLayer.addData(data);
+    }
+
     async function loadRules() {
       if (!config.carId) return;
       const bbox = bboxString();
       if (bbox === lastBbox) return;
       lastBbox = bbox;
-      await loadLayer("miljo", rulesLayer, bbox);
+      await loadMiljo(bbox);
       if (config.permitArea) await loadLayer("permit", permitLayer, bbox);
     }
 
@@ -259,6 +333,10 @@
       offMapClick: function () {
         map.off("click");
       },
+      // While the pin path owns taps, rule lines must not swallow them into a popup.
+      setRulesClickable: function (on) {
+        rulesClickable = !!on;
+      },
       loadRules: loadRules,
     };
   }
@@ -266,5 +344,5 @@
   // The number app.js checks. Bump it whenever the object `create` returns changes shape:
   // a phone that cached an older map.js next to a newer app.js then gets a clear message
   // instead of buttons that silently do nothing.
-  window.CarhelperMap = { create: create, API: 3 };
+  window.CarhelperMap = { create: create, API: 4 };
 })();

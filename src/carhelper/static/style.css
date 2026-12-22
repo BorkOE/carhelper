@@ -721,9 +721,56 @@ body.map-fullscreen-open {
   background: var(--surface-sunken);
 }
 
+/* The invisible, 34 px wide copy of every rule line that receives the taps. */
+.rule-hit {
+  pointer-events: stroke;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .leaflet-popup-content {
-  margin: 10px 12px;
-  font-size: 13px;
+  margin: 12px 14px;
+  font-size: 14.5px;
+  line-height: 1.4;
+}
+
+.rule-popup .leaflet-popup-content {
+  padding-right: 32px;
+}
+
+.rule-popup .leaflet-popup-content-wrapper {
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.rule-popup .leaflet-popup-tip {
+  background: var(--surface);
+}
+
+.rule-popup .popup p {
+  margin: 0 0 6px;
+}
+
+.rule-popup .popup p:last-child {
+  margin-bottom: 0;
+}
+
+.rule-popup .popup strong {
+  font-size: 15px;
+}
+
+/* A 40 px square close button instead of Leaflet's 24 px one: on a phone the default is
+   a hard tap, and the popup now stays open until it is pressed. Higher specificity than
+   Leaflet's own `.leaflet-container a.leaflet-popup-close-button` so it wins. */
+.rule-popup.leaflet-popup a.leaflet-popup-close-button {
+  width: 40px;
+  height: 40px;
+  top: 2px;
+  right: 2px;
+  padding: 0;
+  color: var(--text);
+  font: 26px/40px var(--font);
 }
 
 .map-foot {
