@@ -11,14 +11,17 @@
   const MALMO = [55.6049, 13.0038];
 
   function popupHtml(props) {
-    const when = props.next_ban
-      ? "Nästa gång: " + props.next_ban
-      : "Ingen kommande gång hittad";
-    const kind = props.kind === "other" ? " (veckoregel, styr ingen deadline)" : "";
+    // The geojson features carry no next_ban, so no "next time" line is shown; only the
+    // rule text and, for a weekday rule, the note that it does not drive a deadline.
+    const notes = [];
+    if (props.next_ban) notes.push("Nästa gång: " + props.next_ban);
+    if (props.kind === "other") notes.push("Veckoregel, styr ingen deadline");
     return (
       '<div class="popup">' +
-      "<p><strong>" + (props.text || "") + "</strong></p>" +
-      "<p class=\"hint\">" + when + kind + "</p>" +
+      "<p><strong>" +
+      (props.text || "") +
+      "</strong></p>" +
+      (notes.length ? '<p class="hint">' + notes.join(" · ") + "</p>" : "") +
       "</div>"
     );
   }
