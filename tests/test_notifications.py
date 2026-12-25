@@ -753,15 +753,26 @@ def test_fresh_geodata_is_not_refetched(world: World) -> None:
     assert worker.refresh_geodata(world.conn, settings=world.settings, now=NOW) is None
 
 
+def test_old_content_with_a_fresh_poll_is_not_refetched(world: World) -> None:
+    """`fetched_at` ages while the content is unchanged; only `checked_at` drives the refresh."""
+    park(world)
+    world.conn.execute(
+        "UPDATE dataset_meta SET fetched_at = ?, checked_at = ?",
+        (
+            (NOW - timedelta(days=3)).astimezone(UTC).isoformat(),
+            (NOW - timedelta(hours=1)).astimezone(UTC).isoformat(),
+        ),
+    )
+    assert worker.refresh_geodata(world.conn, settings=world.settings, now=NOW) is None
+
+
 def test_stale_geodata_is_refetched_and_the_parking_recomputed(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     park(world, at=datetime(2026, 12, 4, 18, 0, tzinfo=TZ))
-    # pretend the datasets were fetched three days ago
-    world.conn.execute(
-        "UPDATE dataset_meta SET fetched_at = ?",
-        ((NOW - timedelta(days=3)).astimezone(UTC).isoformat(),),
-    )
+    # pretend the source was last polled three days ago
+    stale = (NOW - timedelta(days=3)).astimezone(UTC).isoformat()
+    world.conn.execute("UPDATE dataset_meta SET fetched_at = ?, checked_at = ?", (stale, stale))
 
     from carhelper import ingest as ingest_module
 

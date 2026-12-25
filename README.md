@@ -14,7 +14,10 @@ kör skarpt på Pi:n sedan 13 december 2026 (notiser aktiveras senare). På `/ap
 nollställer positionen utan att skicka några påminnelser. Kartans regelrader har en större
 träffyta, och regelns popup ligger kvar tills man stänger den. På bilsidan kan man skapa
 publika delningslänkar (`/share/<token>`) med valfri giltighetstid — en karta med bilens
-position, ingen inloggning.
+position, ingen inloggning. Sedan 25 december räknar arbetaren geodatas färskhet från senaste
+koll hos källan (`checked_at`), så en oförändrad hämtning laddar inte ner och tolkar om båda
+datamängderna varje minut längre — pollingen sker en gång per dygn och varnar bara när källan
+inte har kunnat kollas på över 48 timmar.
 Planen — beslut, research, faser — ligger i [`PLAN.md`](PLAN.md); den ursprungliga idén i [`design.md`](design.md);
 datakällor och egenheter i [`docs/DATA.md`](docs/DATA.md).
 

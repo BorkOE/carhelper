@@ -1166,8 +1166,9 @@ live geodata at 0.0 m / 7.4 m, a parking whose deadline came from the permit, hi
 geolocation and Web Push work from a phone on cellular — **geolocation yes (the map and the sampler are the same
 code verified in phase 5), push not yet: no VAPID keys by decision**; after a simulated reboot (`docker restart
 carhelper`) pending warnings still fire exactly once ✔ (the claim is `sent_at`, written before the send — unit
-tested, and the worker restarts into the same loop); `dataset_meta.fetched_at` advances within 24 h without
-intervention ✔ (the worker refreshes when the data is older than `INGEST_REFRESH_HOURS`).
+tested, and the worker restarts into the same loop); `dataset_meta.checked_at` advances within 24 h without
+intervention ✔ (the worker polls the source when `checked_at` is older than `INGEST_REFRESH_HOURS`;
+`fetched_at` only moves when the content changes).
 
 ### Phase 9 — Optional extensions (do not start without a user request)
 
@@ -1299,6 +1300,7 @@ intervention ✔ (the worker refreshes when the data is older than `INGEST_REFRE
 | 2026-12-13 | 8 | The vhost is **public** (no NPM access list), unlike `const.` next door which sits behind basic auth | This app has its own login, CSRF and session cookies; adding basic auth would break the service worker and push subscription flow on iOS. The password is the access control | NPM row 10 |
 | 2026-12-13 | 8 | Backups use Python's `sqlite3` module, not the `sqlite3` CLI | The CLI is not installed on the Pi; the module's `backup()` is the same online-copy mechanism and ships with the OS | `/usr/local/bin/carhelper-backup.sh` |
 | 2026-12-13 | 8 | The daily geodata refresh is the **worker's** job (`INGEST_REFRESH_HOURS`), with no cron entry | One loop already owns "tick, then refresh if stale, then recompute open parkings"; a second scheduler is a second way for the data to be stale. `carhelper-backup.timer` is the only host-level timer | `worker.run_forever` |
+| 2026-12-25 | – | The refresh trigger measures staleness from `checked_at` (last successful poll) and an unchanged poll advances it | Keying on `fetched_at` meant the clock only moved when the content changed: once Malmö's files stayed identical past `INGEST_REFRESH_HOURS`, every 60 s tick re-fetched and re-parsed both datasets with no way to notice success, burning CPU and bandwidth forever. `fetched_at` keeps its meaning ("content loaded into the tables") and the card now warns when the source has not been *checked* for >48 h | `ingest.record_check`, `worker.refresh_geodata`, `app.dataset_age_hours`, `garage._dataset_age_hours`; tests `test_unchanged_ingest_advances_checked_at_only`, `test_old_content_with_a_fresh_poll_is_not_refetched` |
 | 2026-12-13 | 8 | Deployed from a GitHub clone in `/home/my_apps/carhelper`, not rsync from the Mac | The repo is public now, the Pi pulls it, and "what runs" is a commit — reproducible and auditable | `docs/DEPLOY.md` |
 | 2026-12-22 | 8 | /app gains a third, red action button **"Bilen är inte parkerad här längre"** with a confirmation prompt | The user asked for an explicit way to say the car is no longer parked here; the end route and cancellation already existed | `app.html`, `style.css`, `test_parkings.py` |
 | 2026-12-22 | 8 | Map rule popups are a single map-level popup bound to no layer, plus an invisible 34 px hit line per feature | The visible 2–4 px lines were untappable with a thumb, and a layer-bound popup was destroyed by `loadRules()` clearing the layer on `moveend` (the "vanishes after a few seconds" report) | `map.js`, `app.js`, `style.css` |
@@ -1338,6 +1340,7 @@ intervention ✔ (the worker refreshes when the data is older than `INGEST_REFRE
 | 2026-12-22 | Map rule lines got a 34 px invisible hit layer (`hitLayer` + `.rule-hit`) so a thumb can tap a 2–4 px line, and the rule popup moved from `bindPopup` (died whenever `moveend` reloaded the layer) to one map-level popup that stays open across pans, zooms and data reloads until its 40 px close button or another rule is pressed. `closePopupOnClick: false`, `autoPan` keeps clear of the sticky action bar, `map.js` publishes `API: 4`; pin mode disables rule clicks so the tap still places the pin. |
 | 2026-12-22 | Public sharing: `/share/<token>` renders a map-only public page ("Här är bilen!", logo, Malmö rules + permit zone, "Öppna i kartapp"), backed by `/api/share/<token>/rules/geojson`. Members create links from `/bilar/{id}` with a number of days or unlimited; links are stored hashed, listable and revocable. Schema 5 adds `car_shares` additively. `map.js` gains `config.rulesBase` (API 5). |
 | 2026-12-22 | Removed "Ingen kommande gång hittad" from the rule popup: the geojson features never carry `next_ban`, so the fallback was shown on every line. The popup now shows the rule text and only adds a hint line when there is one (the veckoregel note). |
+| 2026-12-25 | Geodata refresh age is keyed on `dataset_meta.checked_at` (last poll), not `fetched_at` (last load), everywhere it means staleness: the worker's `INGEST_REFRESH_HOURS` trigger, `/healthz`'s `dataset_age_hours`, and the card's "Reglerna uppdaterades för … sedan" warning. `ingest()` now records an unchanged poll (`ingest.record_check` → `checked_at = now`, `fetched_at`/`load_version` untouched). Previously an unchanged poll wrote nothing at all, so after `INGEST_REFRESH_HOURS` with identical content every 60 s tick re-downloaded and re-parsed both datasets (~3 s CPU + ~2 GB/day) forever, and the card would have warned about data the worker had just confirmed current. |
 
 ---
 

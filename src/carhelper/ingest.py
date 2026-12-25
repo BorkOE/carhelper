@@ -409,6 +409,24 @@ def _meta_sha(conn: sqlite3.Connection, dataset: str) -> str | None:
     return row["sha256"] if row else None
 
 
+def record_check(conn: sqlite3.Connection, datasets: list[str], *, checked_at: str) -> None:
+    """An unchanged poll still moves ``checked_at`` — it is the "source was last polled" clock.
+
+    ``fetched_at`` deliberately stays put: it means "this content was loaded into the tables",
+    which is what the card's data-age line reports.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.executemany(
+            "UPDATE dataset_meta SET checked_at = ? WHERE dataset = ?",
+            [(checked_at, name) for name in datasets],
+        )
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+
+
 def replace_geodata(conn: sqlite3.Connection, parsed: list[ParsedDataset], checked_at: str) -> None:
     """Replace both datasets in one transaction (invariant 7)."""
     fetched_at = _now_iso()
@@ -497,8 +515,11 @@ def ingest(
         unchanged = not force and all(
             _meta_sha(conn, dataset.spec.name) == dataset.sha256 for dataset in parsed
         )
+        checked_at = _now_iso()
         if not unchanged:
-            replace_geodata(conn, parsed, checked_at=_now_iso())
+            replace_geodata(conn, parsed, checked_at=checked_at)
+        else:
+            record_check(conn, [dataset.spec.name for dataset in parsed], checked_at=checked_at)
     finally:
         conn.close()
 

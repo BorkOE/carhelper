@@ -50,8 +50,13 @@ class TickReport:
 
 
 def dataset_age_hours(conn: sqlite3.Connection, *, now: datetime) -> float | None:
-    """How stale the rules are, in hours (§9.5's refresh trigger and the card's data-age line)."""
-    row = conn.execute("SELECT MAX(fetched_at) AS ts FROM dataset_meta").fetchone()
+    """Hours since the source was last polled (§9.5's refresh trigger).
+
+    Keyed on ``checked_at``, not ``fetched_at``: an unchanged poll must reset the refresh timer,
+    or every 60 s tick re-downloads and re-parses both datasets forever once the content stops
+    changing (``fetched_at`` only moves when the content actually loads).
+    """
+    row = conn.execute("SELECT MAX(checked_at) AS ts FROM dataset_meta").fetchone()
     if row is None or not row["ts"]:
         return None
     fetched = parse_iso(row["ts"])

@@ -581,7 +581,8 @@ async def transfer_owner(request: Request, car_id: int) -> Any:
 
 
 def _dataset_age_hours(conn: Any) -> float | None:
-    row = conn.execute("SELECT MAX(fetched_at) AS ts FROM dataset_meta").fetchone()
+    """Hours since the source was last polled — an unchanged poll is still a confirmation."""
+    row = conn.execute("SELECT MAX(checked_at) AS ts FROM dataset_meta").fetchone()
     if row is None or not row["ts"]:
         return None
     fetched = datetime.fromisoformat(row["ts"])

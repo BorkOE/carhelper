@@ -96,6 +96,27 @@ def test_second_ingest_is_a_no_op(loaded: Settings, mini_sources: dict[str, str]
     assert report.ok_line().endswith("dataset 20261209")
 
 
+def test_unchanged_ingest_advances_checked_at_only(
+    loaded: Settings, mini_sources: dict[str, str]
+) -> None:
+    """The poll clock must move even when the content is identical (else the worker loops)."""
+    from carhelper import ingest as ingest_module
+
+    stale = "2026-01-01T00:00:00+00:00"
+    conn = connect(loaded)
+    try:
+        before = _meta(loaded)
+        conn.execute("UPDATE dataset_meta SET fetched_at = ?, checked_at = ?", (stale, stale))
+        conn.commit()
+        ingest_module.ingest(loaded, sources=mini_sources, enforce_floor=False)
+        after = _meta(loaded)
+    finally:
+        conn.close()
+    assert after["fetched_at"] == stale
+    assert after["checked_at"] != stale
+    assert after["load_version"] == before["load_version"]
+
+
 def test_force_reloads_and_bumps_the_version(
     loaded: Settings, mini_sources: dict[str, str]
 ) -> None:

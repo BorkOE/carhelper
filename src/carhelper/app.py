@@ -92,13 +92,13 @@ def static_version(directory: Path) -> str:
 
 
 def dataset_age_hours(settings: Settings) -> float | None:
-    """Hours since the newest geodata was loaded; ``None`` when nothing is loaded yet."""
+    """Hours since the geodata source was last polled; ``None`` when nothing is loaded yet."""
     try:
         conn = connect(settings)
     except sqlite3.Error:  # pragma: no cover - unreadable database is a 500 elsewhere
         return None
     try:
-        row = conn.execute("SELECT MAX(fetched_at) AS ts FROM dataset_meta").fetchone()
+        row = conn.execute("SELECT MAX(checked_at) AS ts FROM dataset_meta").fetchone()
     except sqlite3.Error:
         return None
     finally:
